@@ -464,7 +464,7 @@ process_entire_subject <- function(subject_idx, cfg, save_rss = FALSE) {
 
         for (c_val in unique_c) {
           c_idx <- which(cfg$hrf_grid$c == c_val)
-          RSS_c <- RSS[, c_idx]
+          RSS_c <- RSS[, c_idx, drop = FALSE]
           best_local <- apply(RSS_c, 1, which.min)
           best_global <- c_idx[best_local]
 
@@ -544,54 +544,15 @@ process_entire_subject <- function(subject_idx, cfg, save_rss = FALSE) {
 create_all_design_matrices <- function(EVs, nT, TR, hrf_grid, onsets, offsets, verbose, subject_idx) {
   if(verbose > 1) cat("Subject", subject_idx, ": Creating", nrow(hrf_grid), "design matrices...\n")
 
-  # Get number of fields from first design (to determine array dimensions)
-  hrf_params_1 <- extract_hrf_params(hrf_grid, 1)
-
-  taper_start_1 <- get_taper_start(
-    a1 = hrf_params_1$a1, b1 = hrf_params_1$b1,
-    a2 = hrf_params_1$a2, b2 = hrf_params_1$b2,
-    c = hrf_params_1$c, TR = TR, deriv = 0 )
-
-  design_1 <- make_design(
-    EVs = EVs, nTime = nT, TR = TR, dHRF = 0,  # No derivatives in allHRFs
-    onset = onsets, offset = offsets,
-    taper_start = taper_start_1,
-    a1 = hrf_params_1$a1, b1 = hrf_params_1$b1, c = hrf_params_1$c,
-    a2 = hrf_params_1$a2, b2 = hrf_params_1$b2
-  )
-  nK <- ncol(design_1$design)
-
-  # Initialize 3D array: nT x nK x nModels
-  design_3D <- array(NA, dim = c(nT, nK, nrow(hrf_grid)))
-  design_list <- list()
-  design_list[[1]] <- design_1$design 
-  # design_3D <- array(NA, dim = c(nT, nK, 3))
-
-  # Store first design
-  design_3D[,,1] <- design_1$design
-
-  # Create remaining designs
-  for (pp in 2:nrow(hrf_grid)) {
-    tictoc::tic()
-    hrf_params <- extract_hrf_params(hrf_grid, pp)
-
-    taper_start_pp <- get_taper_start(
-      a1 = hrf_params$a1, b1 = hrf_params$b1,
-      a2 = hrf_params$a2, b2 = hrf_params$b2,
-      c = hrf_params$c, TR = TR, deriv = 0 )
-
-    design_pp <- make_design(
-      EVs = EVs, nTime = nT, TR = TR, dHRF = 0,
-      onset = onsets, offset = offsets,
-      taper_start = taper_start_pp,
-      a1 = hrf_params$a1, b1 = hrf_params$b1, c = hrf_params$c,
-      a2 = hrf_params$a2, b2 = hrf_params$b2
-    )
-    design_list[[pp]] <- design_pp$design
-
-    design_3D[,,pp] <- design_pp$design
-    cat(sprintf("[subj %d] make_design idx=%d: ", subject_idx, pp)); tictoc::toc()
-  }
+  # All models at once (equivalent to one make_design call per grid row).
+  design_3D <- design_grid(EVs, nTime = nT, TR = TR, hrf_grid = hrf_grid,
+                           onset = onsets, offset = offsets)
+  field_names <- attr(design_3D, "field_names")
+  attr(design_3D, "field_names") <- NULL
+  design_list <- lapply(seq_len(dim(design_3D)[3]), function(pp) {
+    design_pp <- matrix(design_3D[, , pp], nrow = dim(design_3D)[1], dimnames = list(NULL, field_names))
+    design_pp
+  })
 
   if(verbose > 1) cat("Subject", subject_idx, ": Design array dims =", paste(dim(design_3D), collapse="x"), "\n")
   return(list(

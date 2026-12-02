@@ -365,6 +365,159 @@ make_design <- function(
   out
 }
 
+#' Format design events and add onset/offset events
+#'
+#' The event handling of \code{\link{make_design}} (the same steps), for
+#' \code{design_grid}: formats each task's EVs, drops tasks without onsets,
+#' and appends onset/offset pseudo-tasks (see \code{process_onset_offset}).
+#'
+#' @inheritParams make_design
+#' @return The \code{process_onset_offset} result (\code{EVs}, \code{nJ0}, ...).
+#' @keywords internal
+prepare_design_events <- function(EVs, onset = NULL, offset = NULL, onset_skip = 5, offset_skip = 5,
+                                  onsets_sep = FALSE, offsets_sep = FALSE) {
+  if(!is.list(EVs)) {
+    if(is.data.frame(EVs) | is.matrix(EVs)) EVs <- list(task = EVs)
+  }
+  stopifnot(is.list(EVs))
+
+  EVs <- lapply(EVs, format_EV)
+  EVs_NA <- vapply(EVs, function(q){identical(q, NA)}, FALSE)
+  if (any(EVs_NA)) {
+    if (all(EVs_NA)) { stop("Not a single event has an onset.") }
+    warning("Removing ", sum(EVs_NA), " events with missing data (no onsets).")
+    EVs <- EVs[!EVs_NA]
+  }
+  stopifnot(!any(vapply(EVs, isFALSE, FALSE)))
+
+  process_onset_offset(
+    EVs = EVs,
+    onset_skip = onset_skip, offset_skip = offset_skip,
+    onset = onset, offset = offset,
+    onsets_sep = onsets_sep, offsets_sep = offsets_sep,
+    task_names = names(EVs)
+  )
+}
+
+#' Upsampled boxcar of a task's events
+#'
+#' @param onsets,durations Event onsets and durations, in seconds.
+#' @param n_samples Length of the (upsampled) session.
+#' @param upsample Samples per second.
+#' @return Numeric 0/1 vector (longer than \code{n_samples} if an event runs
+#'   past the end of the session).
+#' @keywords internal
+event_boxcar <- function(onsets, durations, n_samples, upsample) {
+  stim <- rep(0, n_samples)
+  for (ii in seq(length(onsets))) {
+    start_ii <- round(onsets[ii]*upsample)
+    if (start_ii==0) { start_ii <- 1 }
+    end_ii <- round(onsets[ii]*upsample + durations[ii]*upsample)
+    stim[start_ii:end_ii] <- 1
+  }
+  stim
+}
+
+#' Design matrices for every HRF in a grid
+#'
+#' Equivalent to calling \code{\link{make_design}} (with \code{dHRF = 0},
+#' \code{scale_design = TRUE}) once per row of \code{hrf_grid}, with that
+#' row's HRF parameters and taper, but builds each task's stimulus once and
+#' evaluates the convolutions only at the sampled timepoints: for task
+#' \code{j}, \code{design[, j, ] = A_j \%*\% H}, where \code{A_j} holds the
+#' lagged upsampled stimulus at each TR and \code{H} the HRF kernels (one
+#' column per model). Each column's scale (the peak of one event's response)
+#' is the largest windowed sum of the kernel. Collinearity diagnostics are not
+#' computed.
+#'
+#' @inheritParams make_design
+#' @inheritParams hrf_grid_Param
+#' @return nTime x nK x nModels array (no dimnames); \code{attr(, "field_names")}.
+#' @keywords internal
+design_grid <- function(EVs, nTime, TR, hrf_grid, onset = NULL, offset = NULL,
+                        upsample = 100, onset_skip = 5, offset_skip = 5) {
+  events <- prepare_design_events(EVs, onset = onset, offset = offset,
+                                  onset_skip = onset_skip, offset_skip = offset_skip)$EVs
+  upsample <- round(TR*upsample)/TR
+  nSec <- nTime*TR
+  inds <- seq(TR*upsample, nTime*TR*upsample, by = TR*upsample)
+  if(max(abs(inds - round(inds))) > 1e-6) stop('Contact developer: detected non-integer indices for downsampling')
+  inds <- round(inds)
+  hk <- hrf_kernels(hrf_grid, TR, upsample)
+  kernels <- hk$kernels
+  kernel_cumsum <- hk$cumsum
+  nU <- nrow(kernels)
+  lag <- outer(inds, seq_len(nU), function(n, k) n - k + 1)
+
+  design <- array(NA_real_, c(nTime, length(events), nrow(hrf_grid)))
+  for (jj in seq_along(events)) {
+    ots_jj <- events[[jj]][,1]
+    dur_jj <- events[[jj]][,2]
+
+    # conv(stim, h)[n] = sum_k stim[n - k + 1] h[k], needed only at n in inds.
+    stim_jj <- event_boxcar(ots_jj, dur_jj, nSec*upsample, upsample)
+    in_range <- lag >= 1 & lag <= length(stim_jj)
+    lagged <- matrix(0, length(inds), nU)
+    lagged[in_range] <- stim_jj[lag[in_range]]
+    conv <- lagged %*% kernels
+
+    # One event's response to a box on samples s..e peaks at the largest sum
+    # of h[max(1, n-e+1) .. min(nU, n-s+1)] over n.
+    one_idx <- which.min(dur_jj)
+    if (length(unique(dur_jj)) > 1) {
+      warning("Task '", names(events)[jj], "' has events with differing ",
+        "durations. Using the minimum duration, ", dur_jj[one_idx], ", to ",
+        "determine the scaling factor for scaling the design matrix columns."
+      )
+    }
+    box <- which(event_boxcar(ots_jj[one_idx], dur_jj[one_idx], nSec*upsample, upsample) == 1)
+    n <- seq(min(box), max(box) + nU - 1)
+    lo <- pmax(1, n - max(box) + 1)
+    hi <- pmin(nU, n - min(box) + 1)
+    peak <- apply(kernel_cumsum, 2, function(cs) max(cs[hi + 1] - cs[lo]))
+
+    design[, jj, ] <- sweep(conv, 2, peak, "/")
+  }
+  attr(design, "field_names") <- names(events)
+  design
+}
+
+# HRF kernels by (grid, TR, upsample) key; they do not depend on the subject,
+# so each R process computes them once and reuses them across subjects.
+.hrf_kernel_cache <- new.env(parent = emptyenv())
+
+#' Upsampled HRF kernel for every model in a grid
+#'
+#' The kernels \code{\link{make_design}} convolves with (\code{HRF_calc} on
+#' \code{seq(0, 30, by = 1/upsample)}, with each model's parameters and taper),
+#' cached per R process.
+#'
+#' @inheritParams hrf_grid_Param
+#' @param TR Repetition time, seconds.
+#' @param upsample Samples per second, already adjusted as in make_design.
+#' @return List: \code{kernels} (samples x models) and \code{cumsum} (its
+#'   column cumulative sums with a leading zero row).
+#' @keywords internal
+hrf_kernels <- function(hrf_grid, TR, upsample) {
+  for (entry in .hrf_kernel_cache$entries) {
+    if (identical(entry$hrf_grid, hrf_grid) && identical(entry$TR, TR) && identical(entry$upsample, upsample)) {
+      return(entry$value)
+    }
+  }
+  u <- seq(0, 30, by=1/upsample)
+  kernels <- vapply(seq_len(nrow(hrf_grid)), function(pp) {
+    hp <- extract_hrf_params(hrf_grid, pp)
+    taper_start <- get_taper_start(a1 = hp$a1, b1 = hp$b1, a2 = hp$a2, b2 = hp$b2,
+                                   c = hp$c, TR = TR, deriv = 0)
+    HRF_calc(t = u, deriv = 0, taper_start = taper_start,
+             a1 = hp$a1, b1 = hp$b1, c = hp$c, a2 = hp$a2, b2 = hp$b2)
+  }, numeric(length(u)))
+  value <- list(kernels = kernels, cumsum = rbind(0, apply(kernels, 2, cumsum)))
+  .hrf_kernel_cache$entries <- c(.hrf_kernel_cache$entries,
+                                 list(list(hrf_grid = hrf_grid, TR = TR, upsample = upsample, value = value)))
+  value
+}
+
 #' Is this a valid entry in `EVs`?
 #'
 #' Is this valid data for a single task's EVs? Expects a data.frame or
