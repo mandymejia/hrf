@@ -286,7 +286,8 @@ fit_one_mode <- function(j, cfg, y, nT, nuisance_block,
   log_msg("starting fit")
   raw <- fit_all_voxels(j$map, y, cfg$EVs, nT, cfg$TR, nuisance_block,
                         A, n_task, nV, j$label,
-                        cfg$onsets, cfg$offsets, cfg$p_adjust_method, cfg$verbose)
+                        cfg$onsets, cfg$offsets, cfg$p_adjust_method, cfg$verbose,
+                        taper_c0 = grid_taper_c0(cfg$fit_allHRFs_result$regularize_allHRFs$hrf_grid))
   log_msg(sprintf("done (df = %d)", raw$df))
   raw
 }
@@ -517,15 +518,16 @@ build_nuisance_block <- function(nuisance_mat, nT, TR, hpf) {
 #' @param TR Numeric. Repetition time.
 #' @param a1,b1,c HRF parameters.
 #' @param onsets,offsets Logical. Include onset/offset regressors.
+#' @param taper_c0 How a c = 0 HRF is tapered (\code{grid_taper_c0} of the fit's grid).
 #' @return List with design (nT x n_task matrix) and task_names.
 #' @keywords internal
-build_task_design <- function(EVs, nT, TR, a1, b1, c, onsets, offsets) {
+build_task_design <- function(EVs, nT, TR, a1, b1, c, onsets, offsets, taper_c0 = "peak") {
   a2 <- (16 / sqrt(6)) * sqrt(a1) * sqrt(b1)
   b2 <- b1
 
   taper_start <- get_taper_start(
     a1 = a1, b1 = b1, a2 = a2, b2 = b2,
-    c = c, TR = TR, deriv = 0
+    c = c, TR = TR, deriv = 0, taper_c0 = taper_c0
   )
 
   result <- make_design(
@@ -561,13 +563,14 @@ build_task_design <- function(EVs, nT, TR, a1, b1, c, onsets, offsets) {
 #' @param onsets,offsets Logical. Include onset/offset regressors.
 #' @param p_adjust_method Character. P-value adjustment method.
 #' @param verbose Integer. Verbosity level.
+#' @param taper_c0 How c = 0 HRFs are tapered (\code{grid_taper_c0} of the fit's grid).
 #' @return List of matrices: beta_mat, est_mat, SE_mat, tstat_mat, pval_mat,
 #'   pval_adj_mat (each nV x n_task or nV x n_contrasts), and df scalar.
 #' @keywords internal
 fit_all_voxels <- function(hrf_map_df, y, EVs, nT, TR, nuisance_block,
                            A, n_task, nV, label,
                            onsets = FALSE, offsets = FALSE,
-                           p_adjust_method = "BH", verbose = 1) {
+                           p_adjust_method = "BH", verbose = 1, taper_c0 = "peak") {
   beta_mat  <- matrix(NA_real_, nrow = nV, ncol = n_task)
   est_mat   <- matrix(NA_real_, nrow = nV, ncol = nrow(A))
   SE_mat    <- matrix(NA_real_, nrow = nV, ncol = nrow(A))
@@ -583,7 +586,7 @@ fit_all_voxels <- function(hrf_map_df, y, EVs, nT, TR, nuisance_block,
   # df is invariant across HRF groups (same nT, same X_full ncol). Set once.
   df_val <- NA_integer_
   for (g in seq_len(nrow(unique_hrfs))) {
-    td <- build_task_design(EVs, nT, TR, unique_hrfs$a1[g], unique_hrfs$b1[g], unique_hrfs$c[g], onsets, offsets)
+    td <- build_task_design(EVs, nT, TR, unique_hrfs$a1[g], unique_hrfs$b1[g], unique_hrfs$c[g], onsets, offsets, taper_c0)
     fd <- build_full_design(td$design, nuisance_block, nT)
     XtX_inv <- solve(crossprod(fd$X_full))
     vox_idx <- voxel_groups[[unique_hrfs$hrf_key[g]]]
@@ -962,7 +965,7 @@ score_candidates_refit <- function(candidate_maps, hrf_grid,
     taper_start_j <- get_taper_start(
       a1 = unique_grid$a1[j], b1 = unique_grid$b1[j],
       a2 = unique_grid$a2[j], b2 = unique_grid$b2[j],
-      c = unique_grid$c[j], TR = TR, deriv = 0
+      c = unique_grid$c[j], TR = TR, deriv = 0, taper_c0 = grid_taper_c0(hrf_grid)
     )
     design_3D[,,j] <- make_design(
       EVs = EVs, nTime = nT, TR = TR, dHRF = 0,

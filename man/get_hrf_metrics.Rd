@@ -4,7 +4,7 @@
 \alias{get_hrf_metrics}
 \title{Compute HRF Metrics (Time-to-Peak and FWHM)}
 \usage{
-get_hrf_metrics(a1, b1, c, tapered = TRUE)
+get_hrf_metrics(a1, b1, c, tapered = TRUE, taper_c0 = "peak")
 }
 \arguments{
 \item{a1}{First peak parameter}
@@ -14,6 +14,9 @@ get_hrf_metrics(a1, b1, c, tapered = TRUE)
 \item{c}{Undershoot amplitude}
 
 \item{tapered}{Whether to apply tapering for c > 0 HRFs}
+
+\item{taper_c0}{How c = 0 HRFs are tapered when \code{tapered}: \code{"peak"}
+(default) or \code{"none"} (see \code{\link{generate_hrf_grid}}).}
 }
 \value{
 Data.frame with columns a1, b1, c, time_to_peak, FWHM

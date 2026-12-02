@@ -81,7 +81,7 @@ regularize_allHRFs <- function(workingHRF_results, allHRF_results, verbose = 1, 
 #' Step 1: attach t2p / FWHM columns to the HRF grid
 #' @keywords internal
 add_grid_metrics <- function(hrf_grid) {
-  m <- get_hrf_metrics(hrf_grid$a1, hrf_grid$b1, hrf_grid$c)
+  m <- get_hrf_metrics(hrf_grid$a1, hrf_grid$b1, hrf_grid$c, taper_c0 = grid_taper_c0(hrf_grid))
   hrf_grid$time_to_peak <- m$time_to_peak
   hrf_grid$FWHM         <- m$FWHM
   hrf_grid
@@ -280,11 +280,13 @@ build_regularize_result <- function(winning_k, hrf_grid, mask_prop_NA, workingHR
 #' @param b1 First scale parameter
 #' @param c Undershoot amplitude
 #' @param tapered Whether to apply tapering for c > 0 HRFs
+#' @param taper_c0 How c = 0 HRFs are tapered when \code{tapered}: \code{"peak"}
+#'   (default) or \code{"none"} (see \code{\link{generate_hrf_grid}}).
 #'
 #' @return Data.frame with columns a1, b1, c, time_to_peak, FWHM
 #'
 #' @keywords internal
-get_hrf_metrics <- function(a1, b1, c, tapered = TRUE) {
+get_hrf_metrics <- function(a1, b1, c, tapered = TRUE, taper_c0 = "peak") {
   n <- length(a1)
   time_to_peak <- numeric(n)
   FWHM <- numeric(n)
@@ -322,6 +324,11 @@ get_hrf_metrics <- function(a1, b1, c, tapered = TRUE) {
       } else {
         hrf_use <- hrf_raw
       }
+    } else if (tapered && c_i == 0 && taper_c0 == "peak" &&
+               abs(hrf_raw[which.min(abs(inds - 30))]) > .HRF_THRESHOLD) {
+      # No undershoot (taper_c0 = "peak"): from the peak, as in the design matrices
+      hrf_use <- HRF_calc(t = inds, deriv = 0, a1 = a1_i, b1 = b1_i, a2 = a2_i, b2 = b2_i, c = 0,
+                          taper_start = inds[which.max(hrf_raw)], taper_end = 30, taper_power = 1)
     } else {
       hrf_use <- hrf_raw
     }

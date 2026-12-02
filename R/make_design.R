@@ -508,7 +508,7 @@ hrf_kernels <- function(hrf_grid, TR, upsample) {
   kernels <- vapply(seq_len(nrow(hrf_grid)), function(pp) {
     hp <- extract_hrf_params(hrf_grid, pp)
     taper_start <- get_taper_start(a1 = hp$a1, b1 = hp$b1, a2 = hp$a2, b2 = hp$b2,
-                                   c = hp$c, TR = TR, deriv = 0)
+                                   c = hp$c, TR = TR, deriv = 0, taper_c0 = grid_taper_c0(hrf_grid))
     HRF_calc(t = u, deriv = 0, taper_start = taper_start,
              a1 = hp$a1, b1 = hp$b1, c = hp$c, a2 = hp$a2, b2 = hp$b2)
   }, numeric(length(u)))

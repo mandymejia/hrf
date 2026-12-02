@@ -151,6 +151,11 @@ plot_hrf_multiple <- function(hrf_grid, hrf_idx, colors, tapered = TRUE) {
           taper_power = 1
         )
       }
+    } else if (tapered && params$c == 0 && grid_taper_c0(hrf_grid) == "peak" &&
+               abs(hrf_vals[which.min(abs(inds - 30))]) > .HRF_THRESHOLD) {
+      hrf_vals <- hrf::HRF_calc(t = inds, deriv = 0, a1 = params$a1, b1 = params$b1, a2 = params$a2,
+                                b2 = params$b2, c = 0, taper_start = inds[which.max(hrf_vals)],
+                                taper_end = 30, taper_power = 1)
     }
     
     # Add to data frame with HRF label
@@ -278,6 +283,11 @@ plot_hrf_single <- function(hrf_grid, hrf_idx = 1, tapered = TRUE) {
         taper_power = 1
       )
     }
+  } else if (tapered && params$c == 0 && grid_taper_c0(hrf_grid) == "peak" &&
+             abs(hrf_vals[which.min(abs(inds - 30))]) > .HRF_THRESHOLD) {
+    hrf_vals <- hrf::HRF_calc(t = inds, deriv = 0, a1 = params$a1, b1 = params$b1, a2 = params$a2,
+                              b2 = params$b2, c = 0, taper_start = inds[which.max(hrf_vals)],
+                              taper_end = 30, taper_power = 1)
   }
 
   end_time <- 30  # default for tapered
@@ -418,6 +428,11 @@ compute_hrf_metrics <- function(hrf_grid) {
       hrf_tapered_ii <- hrf::HRF_calc(
         t = inds, deriv = 0,  a1 = a1_ii, b1 = b1_ii,a2 = a2_ii, b2 = b2_ii,
         c = c_ii,taper_start = taper_start,taper_end = 30,taper_power = 1)
+    } else if (c_ii == 0 && grid_taper_c0(hrf_grid) == "peak" &&
+               abs(hrf_ii[which.min(abs(inds - 30))]) > .HRF_THRESHOLD) {
+      hrf_tapered_ii <- hrf::HRF_calc(
+        t = inds, deriv = 0, a1 = a1_ii, b1 = b1_ii, a2 = a2_ii, b2 = b2_ii,
+        c = 0, taper_start = inds[peak_idx], taper_end = 30, taper_power = 1)
     } else {
       hrf_tapered_ii <- hrf_ii
     }

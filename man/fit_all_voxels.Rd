@@ -18,7 +18,8 @@ fit_all_voxels(
   onsets = FALSE,
   offsets = FALSE,
   p_adjust_method = "BH",
-  verbose = 1
+  verbose = 1,
+  taper_c0 = "peak"
 )
 }
 \arguments{
@@ -47,6 +48,8 @@ fit_all_voxels(
 \item{p_adjust_method}{Character. P-value adjustment method.}
 
 \item{verbose}{Integer. Verbosity level.}
+
+\item{taper_c0}{How c = 0 HRFs are tapered (\code{grid_taper_c0} of the fit's grid).}
 }
 \value{
 List of matrices: beta_mat, est_mat, SE_mat, tstat_mat, pval_mat,

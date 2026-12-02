@@ -231,11 +231,20 @@ format_c <- function(c) {
   ifelse(c == 0, "0", ifelse(abs(k - round(k)) < 1e-3, paste0("1/", round(k)), as.character(signif(c, 3))))
 }
 
+# How a grid's HRFs without an undershoot (c = 0) are tapered (generate_hrf_grid's taper_c0);
+# "peak", the default, for grids that don't record it.
+grid_taper_c0 <- function(hrf_grid) {
+  m <- attr(hrf_grid, "call_params")$taper_c0
+  if (is.null(m)) "peak" else m
+}
+
 #' Calculate taper start time for HRF
 #'
 #' Determines when to start tapering the hemodynamic response function (HRF)
 #' based on the location of the undershoot peak. Returns NULL if no tapering
-#' is needed (no undershoot or HRF resolves by 30 seconds).
+#' is needed (HRF resolves by 30 seconds, or no undershoot with
+#' \code{taper_c0 = "none"}). An HRF without an undershoot that hasn't
+#' resolved by 30 seconds is otherwise tapered from its peak.
 #'
 #' @param a1 Shape parameter for the positive gamma function
 #' @param b1 Scale parameter for the positive gamma function
@@ -244,12 +253,14 @@ format_c <- function(c) {
 #' @param c Amplitude of the undershoot (0 = no undershoot)
 #' @param TR Time repetition in seconds
 #' @param deriv Derivative order (default NULL, passed to HRF_calc)
+#' @param taper_c0 \code{"peak"} (default) or \code{"none"}: how an HRF without
+#'   an undershoot is tapered (see \code{\link{generate_hrf_grid}}).
 #'
 #' @return Numeric taper start time in seconds, or NULL if no tapering needed
 #'
 #' @keywords internal
-get_taper_start <- function(a1, b1, a2, b2, c, TR, deriv = NULL) {
-  if (c == 0) return(NULL)     # Return NULL if no undershoot
+get_taper_start <- function(a1, b1, a2, b2, c, TR, deriv = NULL, taper_c0 = "peak") {
+  if (c == 0 && taper_c0 == "none") return(NULL)     # no undershoot, taper_c0 = "none": untapered
 
   inds <- make_inds(TR)
   hrf_vals <- hrf::HRF_calc(   # Calculate HRF values
@@ -264,6 +275,7 @@ get_taper_start <- function(a1, b1, a2, b2, c, TR, deriv = NULL) {
   # Check if HRF at 30 seconds is below threshold
   if (abs(hrf_vals[which.min(abs(inds - 30))]) <= .HRF_THRESHOLD) { return(NULL)}
 
+  if (c == 0) return(inds[which.max(hrf_vals)])   # no undershoot: from the peak
   peak2_time <- inds[which.min(hrf_vals)]   # Calculate taper_start
   taper_start <- min(peak2_time, 25)
 
