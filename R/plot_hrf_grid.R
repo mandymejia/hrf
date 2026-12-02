@@ -53,12 +53,13 @@
 #'   dashed vertical lines at 2 s and 10 s marking the physiologically plausible
 #'   time-to-peak range. Default is \code{TRUE}.
 #'
-plot.hrf_grid <- function(x, type = c("hrfs", "param_grid", "single_hrf", "multiple_hrf", "slices"),
+plot.hrf_grid <- function(x, type = c("hrfs", "hrfs_ttp", "param_grid", "single_hrf", "multiple_hrf", "slices"),
                           hrf_idx = 1, tapered = TRUE, colors = NULL,
                           show_t2p_limits = TRUE, ...) {
   type <- match.arg(type)
   switch(type,
          hrfs         = plot_hrfs(x, tapered = tapered, show_t2p_limits = show_t2p_limits, ...),
+         hrfs_ttp     = plot_hrfs_all_ttp(x, ...),
          param_grid   = plot_param_grid_metrics(x, ...),
          single_hrf   = plot_hrf_single(x, hrf_idx = hrf_idx, tapered = tapered, ...),
          multiple_hrf = plot_hrf_multiple(x, hrf_idx = hrf_idx, colors = colors, tapered = tapered, ...),
@@ -515,13 +516,11 @@ plot_hrfs_all <- function(hrf_grid, show_t2p_limits = TRUE,
 
   p <- ggplot(hrf_df, aes(x = .data$sec, y = .data$HRF,
                           color    = factor(.data$a1),
-                          linetype = factor(.data$a1),
                           group    = factor(.data$a1))) +
     geom_hline(yintercept = 0, color = 'gray') +
     geom_line(linewidth = 0.8) +
     xlim(0, 30) +
-    scale_color_manual(values = swatches, name = "a1") +
-    scale_linetype_manual(values = ltypes, guide = "none") +
+    scale_color_viridis_d(name = "a1", option = "D") +
     scale_y_continuous(breaks = c(0, 0.5, 1)) +
     labs(y = "HRF", x = "Time (s)") +
     theme_few() +
@@ -688,15 +687,13 @@ plot_hrfs_slices <- function(hrf_grid, canonical_a1 = 6, canonical_b1 = 1,
 
     ggplot(df, aes(x = .data$sec, y = .data$HRF_tapered,
                    color    = factor(.data[[color_var]]),
-                   linetype = factor(.data[[color_var]]),
                    group    = factor(.data[[color_var]]))) +
       geom_hline(yintercept = 0, color = 'gray') +
       geom_line(linewidth = 0.8) +
       geom_line(data = canonical, color = "black", linewidth = 1.4,
                 linetype = "solid", inherit.aes = FALSE,
                 mapping = aes(x = .data$sec, y = .data$HRF_tapered)) +
-      scale_color_manual(values = swatches, name = color_var) +
-      scale_linetype_manual(values = ltypes, guide = "none") +
+      scale_color_viridis_d(name = color_var, option = "D") +
       scale_y_continuous(breaks = c(0, 0.5, 1)) +
       xlim(0, 30) +
       labs(x = "Time (s)", y = "HRF",
@@ -762,13 +759,11 @@ plot_hrfs_all_tapered <- function(hrf_grid, show_t2p_limits = TRUE,
 
   p <- ggplot(hrf_df, aes(x = .data$sec, y = .data$HRF_tapered,
                           color    = factor(.data$a1),
-                          linetype = factor(.data$a1),
                           group    = factor(.data$a1))) +
     geom_hline(yintercept = 0, color = 'gray') +
     geom_line(linewidth = 0.8) +
     xlim(0, 30) +
-    scale_color_manual(values = swatches, name = "a1") +
-    scale_linetype_manual(values = ltypes, guide = "none") +
+    scale_color_viridis_d(name = "a1", option = "D") +
     scale_y_continuous(breaks = c(0, 0.5, 1)) +
     labs(y = "HRF", x = "Time (s)") +
     theme_few() +
@@ -795,4 +790,51 @@ plot_hrfs_all_tapered <- function(hrf_grid, show_t2p_limits = TRUE,
   }
 
   return(p)
+}
+
+#' Plot all tapered HRFs in a single panel, colored by time-to-peak (internal)
+#'
+#' Internal helper for \code{plot.hrf_grid} (\code{type = "hrfs_ttp"}). Draws
+#' every grid HRF as one curve in a single panel, colored continuously by
+#' time-to-peak -- the "full palette" view. Canonical HRF overlaid in black.
+#'
+#' @param hrf_grid A data frame of HRF parameters from \code{generate_hrf_grid()}.
+#' @param canonical_a1,canonical_b1 Canonical HRF params, drawn thick black.
+#' @importFrom ggthemes theme_few
+#' @return A \code{ggplot} object.
+#' @keywords internal
+plot_hrfs_all_ttp <- function(hrf_grid, canonical_a1 = 6, canonical_b1 = 1) {
+  hrf_df <- compute_hrf_metrics(hrf_grid)$hrf_df
+  # compute_hrf_metrics prefixes b1 as "b1 = X" (for facet strips); recover numeric.
+  b1n <- as.numeric(sub("b1 = ", "", hrf_df$b1))
+  # analytic time-to-peak per curve (same formula as generate_hrf_grid)
+  hrf_df$time_to_peak <- ((hrf_df$a1 / b1n) - 1) / (hrf_df$TR / b1n) * hrf_df$TR
+  hrf_df$grp <- interaction(hrf_df$a1, hrf_df$b1, hrf_df$c, drop = TRUE)
+
+  canonical_grid <- hrf_grid[hrf_grid$a1 == canonical_a1 &
+                             hrf_grid$b1 == canonical_b1, ]
+  class(canonical_grid) <- c("hrf_grid", "data.frame")
+  canonical_df <- if (nrow(canonical_grid) > 0) {
+    compute_hrf_metrics(canonical_grid)$hrf_df
+  } else NULL
+
+  p <- ggplot(hrf_df, aes(x = .data$sec, y = .data$HRF_tapered,
+                          color = .data$time_to_peak, group = .data$grp)) +
+    geom_hline(yintercept = 0, color = 'gray') +
+    geom_line(linewidth = 0.6, alpha = 0.9) +
+    xlim(0, 30) +
+    scale_color_viridis_c(name = "Time to\npeak (s)", option = "D") +
+    scale_y_continuous(breaks = c(0, 0.5, 1)) +
+    labs(y = "HRF", x = "Time (s)") +
+    theme_few() +
+    theme(legend.position = 'right',
+          panel.border = element_blank(),
+          axis.line    = element_line(color = "black"))
+
+  if (!is.null(canonical_df)) {
+    p <- p + geom_line(data = canonical_df, color = "black", linewidth = 1.2,
+                       inherit.aes = FALSE,
+                       mapping = aes(x = .data$sec, y = .data$HRF_tapered))
+  }
+  p
 }
