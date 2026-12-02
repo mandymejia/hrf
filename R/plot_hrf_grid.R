@@ -608,8 +608,12 @@ plot_param_grid_metrics <- function(hrf_grid, .cell_labels = FALSE) {
           legend.position = "right",
           plot.margin = margin(5, 0, 5, 0))
 
-  # Conditional facet: drop facet when only one c value present.
-  facet_layer <- if (n_c == 1) NULL else facet_grid(. ~ c_label)
+  # Three or more c panels share the width: label every other a1 so the ticks don't run together.
+  a1_breaks <- if (n_c >= 3) a1_vals[seq(1, length(a1_vals), by = 2)] else a1_vals
+
+  # Conditional facet: drop facet when only one c value present. Labels wrap
+  # onto two lines so they fit the narrow panels of a grid with several c.
+  facet_layer <- if (n_c == 1) NULL else facet_grid(. ~ c_label, labeller = label_wrap_gen(width = 16))
 
   # Time-to-peak heatmap
   p1 <- ggplot(hrf_params, aes(x = .data$a1, y = .data$b1, fill = .data$time_to_peak)) +
@@ -619,7 +623,7 @@ plot_param_grid_metrics <- function(hrf_grid, .cell_labels = FALSE) {
     (if (.cell_labels) geom_text(aes(label = round(.data$time_to_peak, 1)))) +
     canonical_layer +
     scale_fill_viridis_c('Time to Peak  ', option = 'C') +
-    scale_x_continuous(breaks = a1_vals, expand = c(0, 0)) +
+    scale_x_continuous(breaks = a1_breaks, expand = c(0, 0)) +
     scale_y_continuous(breaks = b1_vals, expand = c(0, 0)) +
     facet_layer +
     base_theme
@@ -632,7 +636,7 @@ plot_param_grid_metrics <- function(hrf_grid, .cell_labels = FALSE) {
     (if (.cell_labels) geom_text(aes(label = round(.data$FWHM, 1)))) +
     canonical_layer +
     scale_fill_viridis_c('Width (FWHM)', option = 'D') +
-    scale_x_continuous(breaks = a1_vals, expand = c(0, 0)) +
+    scale_x_continuous(breaks = a1_breaks, expand = c(0, 0)) +
     scale_y_continuous(breaks = b1_vals, expand = c(0, 0)) +
     facet_layer +
     base_theme
@@ -704,7 +708,9 @@ plot_hrfs_slices <- function(hrf_grid, canonical_a1 = 6, canonical_b1 = 1,
       geom_line(data = canonical, color = "black", linewidth = 1.4,
                 linetype = "solid", inherit.aes = FALSE,
                 mapping = aes(x = .data$sec, y = .data$HRF_tapered)) +
-      scale_color_viridis_d(name = color_var, option = "D") +
+      # A long legend (fine grid) wraps into columns so it fits beside its panel.
+      scale_color_viridis_d(name = color_var, option = "D",
+                            guide = guide_legend(ncol = ceiling(length(vals) / 9))) +
       scale_y_continuous(breaks = c(0, 0.5, 1)) +
       xlim(0, .time_max) +
       labs(x = "Time (s)", y = "HRF",
@@ -720,7 +726,8 @@ plot_hrfs_slices <- function(hrf_grid, canonical_a1 = 6, canonical_b1 = 1,
   pB <- make_panel(hrf_df[hrf_df$a1 == canonical_a1, ], "b1",
                    sprintf("a1 = %g", canonical_a1), canonical_b1, dashed_b1)
 
-  gridExtra::grid.arrange(pA, pB, nrow = 2)
+  # Stacked at matched widths, so the time axes line up whatever the legend widths.
+  gridExtra::grid.arrange(gridExtra::gtable_rbind(ggplotGrob(pA), ggplotGrob(pB), size = "max"))
 }
 
 #' Plot all tapered HRFs from parameter grid (internal)
