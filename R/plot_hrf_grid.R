@@ -442,7 +442,7 @@ compute_hrf_metrics <- function(hrf_grid) {
     } else if (abs(c_val - 1/6) < 1e-10) {
       'With Undershoot (c=1/6)'
     } else {
-      paste0('c = ', round(c_val, 3))
+      paste0('With Undershoot (c=', format_c(c_val), ')')
     }
   })
 
@@ -556,7 +556,7 @@ plot_param_grid_metrics <- function(hrf_grid) {
   # Create c_label for faceting (used only when multiple c values present)
   hrf_params$c_label <- ifelse(hrf_params$c == 0,
                                'No Undershoot (c=0)',
-                               paste0('With Undershoot (c=', round(hrf_params$c, 3), ')'))
+                               paste0('With Undershoot (c=', format_c(hrf_params$c), ')'))
 
   n_c <- length(unique(hrf_params$c))
 

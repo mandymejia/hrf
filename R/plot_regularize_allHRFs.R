@@ -193,11 +193,8 @@ plot_param_heatmap <- function(x,
     dplyr::mutate(freq = ifelse(is.na(.data$freq), 0, .data$freq)) %>%
     dplyr::mutate(rel_freq = .data$freq / sum(.data$freq))
 
-  freq_df$c_label <- ifelse(freq_df$c == 0,
-                            "No Undershoot (c=0)",
-                            ifelse(abs(freq_df$c - 1/6) < 1e-5,
-                                   "With Undershoot (c=1/6)",
-                                   paste0("With Undershoot (c=", freq_df$c, ")")))
+  freq_df$c_label <- ifelse(freq_df$c == 0, "No Undershoot (c=0)",
+                            paste0("With Undershoot (c=", format_c(freq_df$c), ")"))
 
   a1_vals <- sort(unique(complete_grid$a1))
   b1_vals <- sort(unique(complete_grid$b1))
@@ -210,12 +207,13 @@ plot_param_heatmap <- function(x,
     geom_hline(yintercept = b1_grid, alpha = 0.1) +
     geom_vline(xintercept = a1_grid, alpha = 0.1) +
     geom_tile(alpha = 0.8) +
-    geom_text(aes(label = ifelse(.data$freq == 0 | .data$rel_freq * 100 < 0.1, "0%",
+    # Cells that would read 0% stay blank.
+    geom_text(aes(label = ifelse(.data$freq == 0 | .data$rel_freq * 100 < 0.1, "",
                                  ifelse(.data$rel_freq * 100 < 1,
                                         sprintf("%.1f%%", .data$rel_freq * 100),
                                         paste0(signif(.data$rel_freq * 100, 2), "%"))))) +
     geom_rect(
-      data = dplyr::filter(freq_df, .data$a1 == 6, .data$b1 == 1, .data$c != 0),
+      data = dplyr::filter(freq_df, .data$a1 == 6, .data$b1 == 1, abs(.data$c - 1/6) < 1e-6),  # canonical HRF
       aes(xmin = .data$a1 - 0.5, xmax = .data$a1 + 0.5,
           ymin = .data$b1 - 0.125, ymax = .data$b1 + 0.125),
       color = "lightgrey", linewidth = 1.2, fill = NA

@@ -224,6 +224,13 @@ make_inds <- function(TR, upsample = 100, duration = 40) {
   seq(1 / upsample, max_index, 1 / upsample) * TR
 }
 
+# Undershoot c as label text: "0", a unit fraction ("1/6", "1/12") when 1/c is a whole
+# number, otherwise 3 significant digits.
+format_c <- function(c) {
+  k <- 1 / c
+  ifelse(c == 0, "0", ifelse(abs(k - round(k)) < 1e-3, paste0("1/", round(k)), as.character(signif(c, 3))))
+}
+
 #' Calculate taper start time for HRF
 #'
 #' Determines when to start tapering the hemodynamic response function (HRF)
