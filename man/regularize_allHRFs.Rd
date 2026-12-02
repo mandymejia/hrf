@@ -4,7 +4,12 @@
 \alias{regularize_allHRFs}
 \title{Build the Population HRF Template from fit_allHRFs Results}
 \usage{
-regularize_allHRFs(workingHRF_results, allHRF_results, verbose = 1)
+regularize_allHRFs(
+  workingHRF_results,
+  allHRF_results,
+  verbose = 1,
+  rss_sums = NULL
+)
 }
 \arguments{
 \item{workingHRF_results}{Output of \code{fit_workingHRF()}. Supplies
@@ -15,6 +20,10 @@ geometry template.}
 grid and per-subject RSS matrices.}
 
 \item{verbose}{Integer verbosity.}
+
+\item{rss_sums}{Optional precomputed \code{list(sum_rss, n_contributing)}
+(as \code{sum_rss_across_subjects} returns); used by \code{fit_allHRFs},
+which accumulates them in subject order while subjects finish.}
 }
 \value{
 A list with class \code{"regularizeHRFs"}:

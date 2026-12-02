@@ -40,14 +40,17 @@ save_object <- function(object, label = NULL, prefix = "qs_obj_", compress_level
 #' @param prefix Prefix used when saving (default: "qs_obj_").
 #' @param tmp Logical; only used if loading by label. TRUE = `tempdir()`, FALSE = `./work/`
 #' @param delete_after_load Whether to delete the file after reading. Defaults to TRUE.
+#' @param nthreads Decompression threads for \code{qs2::qs_read} (same result at
+#'   any count). Defaults to 1.
 #'
 #' @return Deserialized R object.
 #' @export
-load_object <- function(label = NULL, file_path = NULL, prefix = "qs_obj_", tmp = TRUE, delete_after_load = TRUE) {
+load_object <- function(label = NULL, file_path = NULL, prefix = "qs_obj_", tmp = TRUE, delete_after_load = TRUE,
+                        nthreads = 1L) {
   # Case 1: full path provided
   if (!is.null(file_path)) {
     if (!file.exists(file_path)) stop("File does not exist: ", file_path)
-    obj <- qs2::qs_read(file_path)
+    obj <- qs2::qs_read(file_path, nthreads = nthreads)
     if (delete_after_load) unlink(file_path)
     return(obj)
   }

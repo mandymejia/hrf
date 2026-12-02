@@ -16,6 +16,9 @@
 #' @param allHRF_results Output of \code{fit_allHRFs()}. Supplies the HRF
 #'   grid and per-subject RSS matrices.
 #' @param verbose Integer verbosity.
+#' @param rss_sums Optional precomputed \code{list(sum_rss, n_contributing)}
+#'   (as \code{sum_rss_across_subjects} returns); used by \code{fit_allHRFs},
+#'   which accumulates them in subject order while subjects finish.
 #'
 #' @return A list with class \code{"regularizeHRFs"}:
 #'   \describe{
@@ -29,13 +32,14 @@
 #'   }
 #'
 #' @export
-regularize_allHRFs <- function(workingHRF_results, allHRF_results, verbose = 1) {
+regularize_allHRFs <- function(workingHRF_results, allHRF_results, verbose = 1, rss_sums = NULL) {
 
   # Step 1: attach t2p / FWHM columns to the HRF grid (downstream consumers use them).
   hrf_grid <- add_grid_metrics(allHRF_results$hrf_grid)
 
-  # Step 2: stream per-candidate RSS sums across activated subjects.
-  agg <- sum_rss_across_subjects(
+  # Step 2: stream per-candidate RSS sums across activated subjects (unless
+  # fit_allHRFs already accumulated them, in subject order, during its loop).
+  agg <- if (!is.null(rss_sums)) rss_sums else sum_rss_across_subjects(
     subject_results = allHRF_results$subject_results,
     subj_masks      = workingHRF_results$activation_masks$masks,
     n_candidates    = nrow(hrf_grid),
