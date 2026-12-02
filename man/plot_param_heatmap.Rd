@@ -8,7 +8,8 @@ plot_param_heatmap(
   x,
   source = c("subjects", "pop_best"),
   mask = FALSE,
-  title = NULL
+  title = NULL,
+  .cell_labels = FALSE
 )
 }
 \arguments{
@@ -25,6 +26,10 @@ If \code{TRUE}, restrict to voxel-subject pairs where the working-HRF
 activation mask is \code{TRUE}.}
 
 \item{title}{Optional custom title.}
+
+\item{.cell_labels}{Logical. Print each cell's percentage. Off by default
+(the colour scale carries the frequencies); \code{TRUE} prints them, with
+cells that would read 0\% left blank.}
 }
 \value{
 A \code{ggplot} object. Compose additional ggplot layers at the

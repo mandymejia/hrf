@@ -142,6 +142,9 @@ plot_pop_best <- function(x,
 #'   If \code{TRUE}, restrict to voxel-subject pairs where the working-HRF
 #'   activation mask is \code{TRUE}.
 #' @param title Optional custom title.
+#' @param .cell_labels Logical. Print each cell's percentage. Off by default
+#'   (the colour scale carries the frequencies); \code{TRUE} prints them, with
+#'   cells that would read 0% left blank.
 #'
 #' @return A \code{ggplot} object. Compose additional ggplot layers at the
 #'   call site (e.g. \code{plot(x, type = "param_heatmap") + theme(...)}).
@@ -151,7 +154,8 @@ plot_pop_best <- function(x,
 plot_param_heatmap <- function(x,
                                source = c("subjects", "pop_best"),
                                mask = FALSE,
-                               title = NULL) {
+                               title = NULL,
+                               .cell_labels = FALSE) {
   if (!inherits(x, "regularizeHRFs")) {
     stop("Input object must be of class 'regularizeHRFs'.")
   }
@@ -207,11 +211,11 @@ plot_param_heatmap <- function(x,
     geom_hline(yintercept = b1_grid, alpha = 0.1) +
     geom_vline(xintercept = a1_grid, alpha = 0.1) +
     geom_tile(alpha = 0.8) +
-    # Cells that would read 0% stay blank.
-    geom_text(aes(label = ifelse(.data$freq == 0 | .data$rel_freq * 100 < 0.1, "",
+    # Cell percentages only on request; cells that would read 0% stay blank.
+    (if (.cell_labels) geom_text(aes(label = ifelse(.data$freq == 0 | .data$rel_freq * 100 < 0.1, "",
                                  ifelse(.data$rel_freq * 100 < 1,
                                         sprintf("%.1f%%", .data$rel_freq * 100),
-                                        paste0(signif(.data$rel_freq * 100, 2), "%"))))) +
+                                        paste0(signif(.data$rel_freq * 100, 2), "%")))))) +
     geom_rect(
       data = dplyr::filter(freq_df, .data$a1 == 6, .data$b1 == 1, abs(.data$c - 1/6) < 1e-6),  # canonical HRF
       aes(xmin = .data$a1 - 0.5, xmax = .data$a1 + 0.5,

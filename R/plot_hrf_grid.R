@@ -562,13 +562,16 @@ plot_hrfs_all <- function(hrf_grid, show_t2p_limits = TRUE,
 #'
 #' @param hrf_grid A data frame of HRF parameters with \code{call_params}
 #'   attributes, typically created by \code{generate_hrf_grid()}.
+#' @param .cell_labels Logical. Print each cell's value. Off by default (the
+#'   colour scale carries the values; a fine grid's cells are too small for
+#'   them); \code{TRUE} prints them.
 #'
 #' @importFrom ggthemes theme_few
 #'
 #' @return A grob object from \code{gridExtra::grid.arrange} combining the two plots.
 #'
 #' @keywords internal
-plot_param_grid_metrics <- function(hrf_grid) {
+plot_param_grid_metrics <- function(hrf_grid, .cell_labels = FALSE) {
   # Compute HRF metrics
   hrf_results <- compute_hrf_metrics(hrf_grid)
   hrf_params <- hrf_results$hrf_params
@@ -613,7 +616,7 @@ plot_param_grid_metrics <- function(hrf_grid) {
     geom_hline(yintercept = b1_grid, alpha = 0.1) +
     geom_vline(xintercept = a1_grid, alpha = 0.1) +
     geom_tile(alpha = 0.8) +
-    geom_text(aes(label = round(.data$time_to_peak, 1))) +
+    (if (.cell_labels) geom_text(aes(label = round(.data$time_to_peak, 1)))) +
     canonical_layer +
     scale_fill_viridis_c('Time to Peak  ', option = 'C') +
     scale_x_continuous(breaks = a1_vals, expand = c(0, 0)) +
@@ -626,7 +629,7 @@ plot_param_grid_metrics <- function(hrf_grid) {
     geom_hline(yintercept = b1_grid, alpha = 0.1) +
     geom_vline(xintercept = a1_grid, alpha = 0.1) +
     geom_tile(alpha = 0.8) +
-    geom_text(aes(label = round(.data$FWHM, 1))) +
+    (if (.cell_labels) geom_text(aes(label = round(.data$FWHM, 1)))) +
     canonical_layer +
     scale_fill_viridis_c('Width (FWHM)', option = 'D') +
     scale_x_continuous(breaks = a1_vals, expand = c(0, 0)) +

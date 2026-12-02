@@ -4,11 +4,15 @@
 \alias{plot_param_grid_metrics}
 \title{Plot HRF parameter grid with computed metrics (internal)}
 \usage{
-plot_param_grid_metrics(hrf_grid)
+plot_param_grid_metrics(hrf_grid, .cell_labels = FALSE)
 }
 \arguments{
 \item{hrf_grid}{A data frame of HRF parameters with \code{call_params}
 attributes, typically created by \code{generate_hrf_grid()}.}
+
+\item{.cell_labels}{Logical. Print each cell's value. Off by default (the
+colour scale carries the values; a fine grid's cells are too small for
+them); \code{TRUE} prints them.}
 }
 \value{
 A grob object from \code{gridExtra::grid.arrange} combining the two plots.
