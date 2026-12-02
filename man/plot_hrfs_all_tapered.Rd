@@ -9,7 +9,8 @@ plot_hrfs_all_tapered(
   show_t2p_limits = TRUE,
   canonical_a1 = 6,
   canonical_b1 = 1,
-  dashed_a1 = c(3, 5, 7, 9, 11)
+  dashed_a1 = c(3, 5, 7, 9, 11),
+  .time_max = 35
 )
 }
 \arguments{
@@ -18,6 +19,9 @@ attributes, typically created by \code{generate_hrf_grid()}.}
 
 \item{show_t2p_limits}{Logical. Whether to draw dashed vertical lines at 2 s
 and 10 s marking the physiologically plausible time-to-peak range.}
+
+\item{.time_max}{End of the time axis in seconds: 35 by default, past the
+30 s kernel end, so each HRF is seen back at 0; 30 gives the earlier axis.}
 }
 \value{
 A \code{ggplot} object.

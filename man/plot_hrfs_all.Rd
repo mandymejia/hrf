@@ -9,12 +9,16 @@ plot_hrfs_all(
   show_t2p_limits = TRUE,
   canonical_a1 = 6,
   canonical_b1 = 1,
-  dashed_a1 = c(3, 5, 7, 9, 11)
+  dashed_a1 = c(3, 5, 7, 9, 11),
+  .time_max = 35
 )
 }
 \arguments{
 \item{hrf_grid}{Data frame with HRF parameters (created by
 \code{generate_hrf_grid}).}
+
+\item{.time_max}{End of the time axis in seconds: 35 by default, past the
+30 s kernel end; 30 gives the earlier axis.}
 }
 \value{
 A \code{ggplot} object.

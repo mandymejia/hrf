@@ -10,7 +10,8 @@ plot_hrfs_slices(
   canonical_b1 = 1,
   c_val = 1/6,
   dashed_a1 = c(3, 5, 7, 9, 11),
-  dashed_b1 = c(0.75, 1.25, 1.75)
+  dashed_b1 = c(0.75, 1.25, 1.75),
+  .time_max = 35
 )
 }
 \arguments{
@@ -24,6 +25,9 @@ the grid is filtered to this one. Default \code{1/6}.}
 
 \item{dashed_a1, dashed_b1}{Values to draw as dashed (alternating to help
 distinguish neighboring swatches in the discrete palette).}
+
+\item{.time_max}{End of the time axis in seconds: 35 by default, past the
+30 s kernel end, so each HRF is seen back at 0; 30 gives the earlier axis.}
 }
 \value{
 A \code{grid.arrange} grob with two stacked panels.

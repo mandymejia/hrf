@@ -447,6 +447,10 @@ compute_hrf_metrics <- function(hrf_grid) {
     hrf_df$peak2_time[rows_ii] <- peak2_time_ii
   }
 
+  # The fitted kernels stop at 30 s (hrf_kernels), so each HRF as fit is 0 after
+  # that; HRF keeps the untruncated curve.
+  hrf_df$HRF_tapered[hrf_df$sec > 30] <- 0
+
   # Add factor versions for plotting
   hrf_df$c_num <- hrf_df$c
 
@@ -484,6 +488,8 @@ compute_hrf_metrics <- function(hrf_grid) {
 #'
 #' @param hrf_grid Data frame with HRF parameters (created by
 #'   \code{generate_hrf_grid}).
+#' @param .time_max End of the time axis in seconds: 35 by default, past the
+#'   30 s kernel end; 30 gives the earlier axis.
 #'
 #' @importFrom ggthemes theme_few
 #'
@@ -492,7 +498,7 @@ compute_hrf_metrics <- function(hrf_grid) {
 #' @keywords internal
 plot_hrfs_all <- function(hrf_grid, show_t2p_limits = TRUE,
                            canonical_a1 = 6, canonical_b1 = 1,
-                           dashed_a1 = c(3, 5, 7, 9, 11)) {
+                           dashed_a1 = c(3, 5, 7, 9, 11), .time_max = 35) {
 
   hrf_results <- compute_hrf_metrics(hrf_grid)
   hrf_df <- hrf_results$hrf_df
@@ -519,7 +525,7 @@ plot_hrfs_all <- function(hrf_grid, show_t2p_limits = TRUE,
                           group    = factor(.data$a1))) +
     geom_hline(yintercept = 0, color = 'gray') +
     geom_line(linewidth = 0.8) +
-    xlim(0, 30) +
+    xlim(0, .time_max) +
     scale_color_viridis_d(name = "a1", option = "D") +
     scale_y_continuous(breaks = c(0, 0.5, 1)) +
     labs(y = "HRF", x = "Time (s)") +
@@ -649,13 +655,15 @@ plot_param_grid_metrics <- function(hrf_grid) {
 #'   the grid is filtered to this one. Default \code{1/6}.
 #' @param dashed_a1,dashed_b1 Values to draw as dashed (alternating to help
 #'   distinguish neighboring swatches in the discrete palette).
+#' @param .time_max End of the time axis in seconds: 35 by default, past the
+#'   30 s kernel end, so each HRF is seen back at 0; 30 gives the earlier axis.
 #'
 #' @keywords internal
 #' @return A \code{grid.arrange} grob with two stacked panels.
 plot_hrfs_slices <- function(hrf_grid, canonical_a1 = 6, canonical_b1 = 1,
                               c_val = 1/6,
                               dashed_a1 = c(3, 5, 7, 9, 11),
-                              dashed_b1 = c(0.75, 1.25, 1.75)) {
+                              dashed_b1 = c(0.75, 1.25, 1.75), .time_max = 35) {
 
   c_vals <- unique(hrf_grid$c)
   if (length(c_vals) > 1) {
@@ -695,7 +703,7 @@ plot_hrfs_slices <- function(hrf_grid, canonical_a1 = 6, canonical_b1 = 1,
                 mapping = aes(x = .data$sec, y = .data$HRF_tapered)) +
       scale_color_viridis_d(name = color_var, option = "D") +
       scale_y_continuous(breaks = c(0, 0.5, 1)) +
-      xlim(0, 30) +
+      xlim(0, .time_max) +
       labs(x = "Time (s)", y = "HRF",
            title = sprintf("Effect of varying %s (%s)", color_var, fixed_label)) +
       theme_few(base_size = 11) +
@@ -723,6 +731,8 @@ plot_hrfs_slices <- function(hrf_grid, canonical_a1 = 6, canonical_b1 = 1,
 #'   attributes, typically created by \code{generate_hrf_grid()}.
 #' @param show_t2p_limits Logical. Whether to draw dashed vertical lines at 2 s
 #'   and 10 s marking the physiologically plausible time-to-peak range.
+#' @param .time_max End of the time axis in seconds: 35 by default, past the
+#'   30 s kernel end, so each HRF is seen back at 0; 30 gives the earlier axis.
 #'
 #' @importFrom ggthemes theme_few
 #'
@@ -731,7 +741,7 @@ plot_hrfs_slices <- function(hrf_grid, canonical_a1 = 6, canonical_b1 = 1,
 #' @keywords internal
 plot_hrfs_all_tapered <- function(hrf_grid, show_t2p_limits = TRUE,
                                    canonical_a1 = 6, canonical_b1 = 1,
-                                   dashed_a1 = c(3, 5, 7, 9, 11)) {
+                                   dashed_a1 = c(3, 5, 7, 9, 11), .time_max = 35) {
 
   hrf_results <- compute_hrf_metrics(hrf_grid)
   hrf_df <- hrf_results$hrf_df
@@ -762,7 +772,7 @@ plot_hrfs_all_tapered <- function(hrf_grid, show_t2p_limits = TRUE,
                           group    = factor(.data$a1))) +
     geom_hline(yintercept = 0, color = 'gray') +
     geom_line(linewidth = 0.8) +
-    xlim(0, 30) +
+    xlim(0, .time_max) +
     scale_color_viridis_d(name = "a1", option = "D") +
     scale_y_continuous(breaks = c(0, 0.5, 1)) +
     labs(y = "HRF", x = "Time (s)") +
@@ -800,10 +810,12 @@ plot_hrfs_all_tapered <- function(hrf_grid, show_t2p_limits = TRUE,
 #'
 #' @param hrf_grid A data frame of HRF parameters from \code{generate_hrf_grid()}.
 #' @param canonical_a1,canonical_b1 Canonical HRF params, drawn thick black.
+#' @param .time_max End of the time axis in seconds: 35 by default, past the
+#'   30 s kernel end, so each HRF is seen back at 0; 30 gives the earlier axis.
 #' @importFrom ggthemes theme_few
 #' @return A \code{ggplot} object.
 #' @keywords internal
-plot_hrfs_all_ttp <- function(hrf_grid, canonical_a1 = 6, canonical_b1 = 1) {
+plot_hrfs_all_ttp <- function(hrf_grid, canonical_a1 = 6, canonical_b1 = 1, .time_max = 35) {
   hrf_df <- compute_hrf_metrics(hrf_grid)$hrf_df
   # compute_hrf_metrics prefixes b1 as "b1 = X" (for facet strips); recover numeric.
   b1n <- as.numeric(sub("b1 = ", "", hrf_df$b1))
@@ -822,7 +834,7 @@ plot_hrfs_all_ttp <- function(hrf_grid, canonical_a1 = 6, canonical_b1 = 1) {
                           color = .data$time_to_peak, group = .data$grp)) +
     geom_hline(yintercept = 0, color = 'gray') +
     geom_line(linewidth = 0.6, alpha = 0.9) +
-    xlim(0, 30) +
+    xlim(0, .time_max) +
     scale_color_viridis_c(name = "Time to\npeak (s)", option = "D") +
     scale_y_continuous(breaks = c(0, 0.5, 1)) +
     labs(y = "HRF", x = "Time (s)") +

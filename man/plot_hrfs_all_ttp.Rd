@@ -4,12 +4,15 @@
 \alias{plot_hrfs_all_ttp}
 \title{Plot all tapered HRFs in a single panel, colored by time-to-peak (internal)}
 \usage{
-plot_hrfs_all_ttp(hrf_grid, canonical_a1 = 6, canonical_b1 = 1)
+plot_hrfs_all_ttp(hrf_grid, canonical_a1 = 6, canonical_b1 = 1, .time_max = 35)
 }
 \arguments{
 \item{hrf_grid}{A data frame of HRF parameters from \code{generate_hrf_grid()}.}
 
 \item{canonical_a1, canonical_b1}{Canonical HRF params, drawn thick black.}
+
+\item{.time_max}{End of the time axis in seconds: 35 by default, past the
+30 s kernel end, so each HRF is seen back at 0; 30 gives the earlier axis.}
 }
 \value{
 A \code{ggplot} object.
