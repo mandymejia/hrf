@@ -94,38 +94,88 @@ add_grid_metrics <- function(hrf_grid) {
 sum_rss_across_subjects <- function(subject_results, subj_masks, n_candidates, verbose = 1) {
   n_voxels   <- nrow(subj_masks)
   n_subjects <- ncol(subj_masks)
-  stopifnot(length(subject_results) == n_subjects)
+  # Mask columns are the successful subjects, named by subject index
+  # (create_activation_masks); otherwise there is one column per subject.
+  subj_idx <- suppressWarnings(as.integer(colnames(subj_masks)))
+  if (length(subj_idx) != n_subjects || anyNA(subj_idx) || !all(subj_idx %in% seq_along(subject_results))) {
+    stopifnot(length(subject_results) == n_subjects)
+    subj_idx <- seq_len(n_subjects)
+  }
 
   if (verbose > 0) {
     cat(sprintf("Streaming RSS: %d subjects x %d voxels x %d candidates\n",
                 n_subjects, n_voxels, n_candidates))
   }
 
-  sum_rss        <- matrix(0, nrow = n_voxels, ncol = n_candidates)
-  n_contributing <- integer(n_voxels)
-
+  acc <- new_rss_accumulator(n_voxels, n_candidates)
   for (i in seq_len(n_subjects)) {
     if (verbose > 0 && (i %% 100 == 0 || i == n_subjects)) {
       cat(sprintf("  subject %d/%d\n", i, n_subjects))
     }
-    subj <- subject_results[[i]]
-    if (is.null(subj) || is.null(subj$glm_result)) next
-    RSS <- rbind(subj$glm_result$mGLM0s$cortexL$RSS,
-                 subj$glm_result$mGLM0s$cortexR$RSS)
-    if (is.null(RSS) || nrow(RSS) == 0L) {
-      warning("Subject ", i,
-              " has no RSS. Was fit_allHRFs run with save_rss = TRUE? Skipping.")
-      next
-    }
-    mask_v <- as.logical(subj_masks[, i])
-    valid  <- which(mask_v & !is.na(RSS[, 1]))
-    if (length(valid) == 0) next
-
-    sum_rss[valid, ]      <- sum_rss[valid, ] + RSS[valid, ]
-    n_contributing[valid] <- n_contributing[valid] + 1L
+    accumulate_subject_rss(acc, subject_results[[subj_idx[i]]], as.logical(subj_masks[, i]), subj_idx[i])
   }
 
-  list(sum_rss = sum_rss, n_contributing = n_contributing)
+  list(sum_rss = acc$sum_rss, n_contributing = acc$n_contributing)
+}
+
+# multiGLM's per-structure results (glm_result$mGLM0s), in xifti row order.
+glm_structures <- c("cortexL", "cortexR", "subcort")
+
+#' Drop every structure's per-model RSS from a subject result
+#' @param subj One subject's fit_allHRFs result.
+#' @return \code{subj} without RSS.
+#' @keywords internal
+drop_subject_rss <- function(subj) {
+  if (is.null(subj$glm_result$mGLM0s)) return(subj)
+  for (s in names(subj$glm_result$mGLM0s)) subj$glm_result$mGLM0s[[s]]$RSS <- NULL
+  subj
+}
+
+#' Running per-candidate RSS sums across subjects
+#'
+#' @param n_voxels,n_candidates Dimensions of the sums.
+#' @return Environment holding \code{sum_rss} (voxels x candidates, updated in
+#'   place) and \code{n_contributing} (subjects added per voxel).
+#' @keywords internal
+new_rss_accumulator <- function(n_voxels, n_candidates) {
+  acc <- new.env(parent = emptyenv())
+  acc$sum_rss <- matrix(0, nrow = n_voxels, ncol = n_candidates)
+  acc$n_contributing <- integer(n_voxels)
+  acc
+}
+
+#' Add one subject's RSS at its activated voxels to the running sums
+#'
+#' Subjects must be added in subject order for the sums to be reproducible
+#' bit for bit (floating-point addition is order dependent).
+#'
+#' @param acc From \code{new_rss_accumulator}.
+#' @param subj One subject's fit_allHRFs result (needs \code{glm_result} RSS).
+#' @param mask_v Logical activation mask over voxels for this subject.
+#' @param i Subject index (for messages).
+#' @keywords internal
+accumulate_subject_rss <- function(acc, subj, mask_v, i) {
+  if (is.null(subj) || is.null(subj$glm_result)) return(invisible(acc))
+  # Structures stack as rows in xifti order (left cortex, right cortex,
+  # subcortex), as the masks do; each is added in place at its row offset
+  # rather than rbind-ing a new matrix per subject.
+  hemi_rss <- Filter(Negate(is.null), lapply(subj$glm_result$mGLM0s[intersect(glm_structures, names(subj$glm_result$mGLM0s))],
+                                             `[[`, "RSS"))
+  if (!length(hemi_rss) || sum(vapply(hemi_rss, nrow, integer(1))) == 0L) {
+    warning("Subject ", i,
+            " has no RSS. Was fit_allHRFs run with save_rss = TRUE? Skipping.")
+    return(invisible(acc))
+  }
+  offset <- 0L
+  valid <- integer(0)
+  for (RSS in hemi_rss) {
+    rows <- which(mask_v[offset + seq_len(nrow(RSS))] & !is.na(RSS[, 1]))
+    add_rows_inplace(acc$sum_rss, RSS, rows, offset)
+    valid <- c(valid, offset + rows)
+    offset <- offset + nrow(RSS)
+  }
+  if (length(valid)) acc$n_contributing[valid] <- acc$n_contributing[valid] + 1L
+  invisible(acc)
 }
 
 

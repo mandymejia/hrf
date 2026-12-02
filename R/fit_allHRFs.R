@@ -190,9 +190,7 @@ fit_allHRFs <- function(
   # combo so the saved .rds stays lean.
   fit_allHRFs$subject_results <- lapply(fit_allHRFs$subject_results, function(obj) {
     if (is.null(obj)) return(NULL)
-    obj$glm_result$mGLM0s$cortexL$RSS <- NULL
-    obj$glm_result$mGLM0s$cortexR$RSS <- NULL
-    obj
+    drop_subject_rss(obj)
   })
 
   combo <- list(
@@ -456,7 +454,7 @@ process_entire_subject <- function(subject_idx, cfg, save_rss = FALSE) {
     # This reduces storage from ~17 MB/subject to ~0.9 MB/subject
     unique_c <- unique(cfg$hrf_grid$c)
 
-    for (hemi in c("cortexL", "cortexR")) {
+    for (hemi in intersect(glm_structures, names(glm_result$mGLM0s))) {
       RSS <- glm_result$mGLM0s[[hemi]]$RSS
 
       if (!is.null(RSS)) {
