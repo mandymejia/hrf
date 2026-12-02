@@ -26,6 +26,7 @@ fit_allHRFs(
   verbose = 1,
   n_cores = 1,
   save_rss = FALSE,
+  fused_operator = NULL,
   log_dir = "logs",
   work_dir = NULL,
   ...
@@ -114,6 +115,16 @@ workers to mask I/O latency.}
 \item{save_rss}{Logical. If \code{TRUE}, store per-voxel RSS for every HRF
 model in each subject's saved \code{.qs} so downstream callers can use
 lookup mode. If \code{FALSE} (default), the RSS is dropped on save.}
+
+\item{fused_operator}{Load BOLD through a fused resample + smooth operator
+instead of running Workbench per subject (see \code{\link{load_bold_data}}).
+\code{TRUE} builds one for this run's \code{brainstructures},
+\code{resamp_res}, \code{smoothing} and \code{surf_FWHM} from the
+first subject's file (\code{build_fused_operator}; verified, about a
+minute, overlapping the worker start-up); an operator or its \code{.rds}
+path reuses one built for the same settings. If the settings are not
+supported or the build fails, subjects load with Workbench (warning).
+Default \code{NULL} (Workbench).}
 
 \item{log_dir}{Character or NULL. Directory path for saving log files
 and temporary outputs during processing. If NULL, uses current working

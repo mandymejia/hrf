@@ -31,6 +31,15 @@
 #' @inheritParams n_cores_Param
 #' @inheritParams log_dir_Param
 #' @inheritParams work_dir_Param
+#' @param fused_operator Load BOLD through a fused resample + smooth operator
+#'   instead of running Workbench per subject (see \code{\link{load_bold_data}}).
+#'   \code{TRUE} builds one for this run's \code{brainstructures},
+#'   \code{resamp_res}, \code{smoothing} and \code{surf_FWHM} from the
+#'   first subject's file (\code{build_fused_operator}; verified, about a
+#'   minute, overlapping the worker start-up); an operator or its \code{.rds}
+#'   path reuses one built for the same settings. If the settings are not
+#'   supported or the build fails, subjects load with Workbench (warning).
+#'   Default \code{NULL} (Workbench).
 #' @param save_rss Logical. If \code{TRUE}, store per-voxel RSS for every HRF
 #'   model in each subject's saved \code{.qs} so downstream callers can use
 #'   lookup mode. If \code{FALSE} (default), the RSS is dropped on save.
@@ -103,6 +112,7 @@ fit_allHRFs <- function(
     verbose = 1,
     n_cores = 1,
     save_rss = FALSE,
+    fused_operator = NULL,
     log_dir = "logs", work_dir = NULL, ...
 ) {
   call_match <- match.call()
@@ -114,10 +124,26 @@ fit_allHRFs <- function(
 
   if (verbose > 0) cat("fit_allHRFs called with", length(BOLD), "subjects and", nrow(hrf_grid), "HRF models using", n_cores, "cores\n")
 
+  # Wall time of each main-process step, reported in call_info$main_phase_sec.
+  main_phase_sec <- list()
+  timed <- function(name, expr) {
+    t0 <- Sys.time()
+    value <- force(expr)
+    main_phase_sec[[name]] <<- as.numeric(Sys.time() - t0, units = "secs")
+    value
+  }
+
+  # Fused load operator: NULL (Workbench), a given operator, or built for
+  # this run (in the background while the worker cluster starts).
+  fused <- start_fused_operator(fused_operator, BOLD, brainstructures, resamp_res, smoothing, surf_FWHM,
+                                work_dir, n_cores, verbose)
+  operator_ready <- function(cfg) timed("operator_build_wait", fused$ready(cfg))
+
   cfg <- list(
     BOLD = BOLD, EVs = EVs, nuisance = nuisance, scrub = scrub,
     TR = TR, brainstructures = brainstructures, resamp_res = resamp_res,
     hpf = hpf, smoothing = smoothing, surf_FWHM = surf_FWHM,
+    fused_operator = fused$value,
     onsets = onsets, offsets = offsets,
     hrf_grid = hrf_grid,
     working_hrf = working_hrf, derivatives = derivatives,
@@ -128,17 +154,27 @@ fit_allHRFs <- function(
 
   # Parallel processing setup for subjects (2b + 2c per subject)
   subj_wall_t0 <- Sys.time()
+  stream <- NULL
   if (n_cores > 1) {
+    # Collect finished subjects (in order) while the loop runs; see stream_results.R.
+    if (!dir.exists(log_dir)) dir.create(log_dir, recursive = TRUE)
+    stream <- start_result_stream(work_dir, file.path(log_dir, "progress.txt"), length(BOLD),
+                                  alpha, nrow(hrf_grid), nthreads = min(8L, n_cores))
     subject_results <- run_parallel_subjects_allHRFs(cfg, n_cores = n_cores,
                                                       log_dir = log_dir,
                                                       work_dir = work_dir,
-                                                      save_rss = save_rss)
+                                                      save_rss = save_rss,
+                                                      before_dispatch = operator_ready)
   } else {
     if (verbose > 0) cat("Using sequential processing\n")
+    cfg <- operator_ready(cfg)
     subject_results <- run_sequential_subjects_allHRFs(cfg, work_dir = work_dir,
                                                         save_rss = save_rss)
   }
   subj_wall_sec <- as.numeric(Sys.time() - subj_wall_t0, units = "secs")
+  main_phase_sec$subject_loop <- subj_wall_sec
+  loop_steps <- attr(subject_results, "step_sec")
+  if (!is.null(loop_steps)) main_phase_sec[paste0("loop_", names(loop_steps))] <- as.list(loop_steps)
   write_phase_summary(subject_results, log_dir,
                       wall_sec = subj_wall_sec, n_cores = n_cores)
 
@@ -152,22 +188,40 @@ fit_allHRFs <- function(
   }
   # Load saved .qs files. Drop design_3D (huge) but keep RSS in memory:
   # regularize_allHRFs streams per-subject RSS matrices to aggregate.
-  loaded_subject_results <- lapply(result_paths, function(fp) {
+  load_saved_results <- function() lapply(result_paths, function(fp) {
     if(!is.na(fp) && file.exists(fp)) {
-      obj <- load_object(file_path = fp, delete_after_load = FALSE)
+      obj <- load_object(file_path = fp, delete_after_load = FALSE, nthreads = min(8L, n_cores))
       obj$design_3D <- NULL
       return(obj)
     } else {
       return(NULL)
     }
   })
+  loop_ok <- all(vapply(subject_results, function(x) identical(x$status, "saved"), logical(1)))
+  streamed <- timed("collect_streamed_results", finish_result_stream(stream, loop_ok, nthreads = min(8L, n_cores)))
+  if (!is.null(streamed$timing)) main_phase_sec[paste0("stream_", names(streamed$timing))] <- as.list(streamed$timing)
+  rss_sums <- NULL
+  if (!is.null(streamed)) {
+    # Slim results (no design, no RSS) plus the RSS sums, built while the loop ran.
+    loaded_subject_results <- streamed$slim
+    rss_sums <- list(sum_rss = streamed$sum_rss, n_contributing = streamed$n_contributing)
+  } else {
+    loaded_subject_results <- timed("load_subject_results", load_saved_results())
+  }
 
 
   if (verbose > 0) cat("Aggregating working-HRF subject results into activation masks...\n")
   working_subject_results <- lapply(loaded_subject_results, `[[`, "working")
-  mask_results <- create_activation_masks(working_subject_results, alpha, min_active_subjects, min_active_pct, verbose)
+  mask_results <- timed("activation_masks",
+                        create_activation_masks(working_subject_results, alpha, min_active_subjects, min_active_pct, verbose))
   min_active_subjects <- mask_results$min_active_subjects
   mask_results$min_active_subjects <- NULL
+  if (!is.null(streamed) && !identical(unname(mask_results$masks), unname(streamed$masks))) {
+    # The streamed sums assumed these masks; if they differ, redo it the original way.
+    warning("Streamed subject masks differ from the activation masks; re-reading subject results.")
+    loaded_subject_results <- timed("load_subject_results", load_saved_results())
+    rss_sums <- NULL
+  }
 
   fit_workingHRF <- list(
     activation_masks = mask_results,
@@ -184,7 +238,8 @@ fit_allHRFs <- function(
   class(fit_allHRFs) <- "allHRFs"
 
   if (verbose > 0) cat("Running regularize_allHRFs aggregation...\n")
-  reg_result <- regularize_allHRFs(fit_workingHRF, fit_allHRFs, verbose = verbose)
+  reg_result <- timed("regularize", regularize_allHRFs(fit_workingHRF, fit_allHRFs, verbose = verbose,
+                                                       rss_sums = rss_sums))
 
   # RSS is no longer needed after regularize. Null it before we assemble the
   # combo so the saved .rds stays lean.
@@ -214,7 +269,10 @@ fit_allHRFs <- function(
     n_cores = n_cores,
     parallel_method = if (n_cores > 1) "parLapply" else "sequential",
     completion_time = Sys.time(),
-    save_rss = save_rss
+    save_rss = save_rss,
+    fused_operator = fused$info()$source,
+    fused_operator_build_sec = fused$info()$build_sec,
+    main_phase_sec = unlist(main_phase_sec)
   )
   class(combo) <- "hrfs"
   combo
@@ -442,7 +500,8 @@ process_entire_subject <- function(subject_idx, cfg, save_rss = FALSE) {
 
   tryCatch({
     tictoc::tic()
-    bold_data <- load_bold_data(BOLD_file, cfg$brainstructures, cfg$resamp_res, cfg$smoothing, cfg$surf_FWHM)
+    bold_data <- load_bold_data(BOLD_file, cfg$brainstructures, cfg$resamp_res, cfg$smoothing, cfg$surf_FWHM,
+                                fused_operator = cfg$fused_operator)
     cat(sprintf("[subj %d] load_bold_data: ", subject_idx)); phase_times$load_bold <- toc_sec()
     nT <- bold_data$nT
 
