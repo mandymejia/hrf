@@ -10,6 +10,19 @@ Rcpp::Rostream<true>&  Rcpp::Rcout = Rcpp::Rcpp_cout_get();
 Rcpp::Rostream<false>& Rcpp::Rcerr = Rcpp::Rcpp_cerr_get();
 #endif
 
+// greedy_colour
+Rcpp::IntegerVector greedy_colour(Rcpp::NumericMatrix xyz, double separation, Rcpp::IntegerVector order);
+RcppExport SEXP _hrf_greedy_colour(SEXP xyzSEXP, SEXP separationSEXP, SEXP orderSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type xyz(xyzSEXP);
+    Rcpp::traits::input_parameter< double >::type separation(separationSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type order(orderSEXP);
+    rcpp_result_gen = Rcpp::wrap(greedy_colour(xyz, separation, order));
+    return rcpp_result_gen;
+END_RCPP
+}
 // say_hello
 void say_hello();
 RcppExport SEXP _hrf_say_hello() {
@@ -21,6 +34,7 @@ END_RCPP
 }
 
 static const R_CallMethodDef CallEntries[] = {
+    {"_hrf_greedy_colour", (DL_FUNC) &_hrf_greedy_colour, 3},
     {"_hrf_say_hello", (DL_FUNC) &_hrf_say_hello, 0},
     {NULL, NULL, 0}
 };

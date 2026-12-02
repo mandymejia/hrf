@@ -135,6 +135,17 @@ cbind2 <- function(mat_or_NULL, to_add) {
 #'   per voxel: \code{(BOLD - mu) / mu * 100} where \code{mu} is the voxel's
 #'   temporal mean. Errors out if any voxel has \code{|mu| < 1e-6} (PSC undefined).
 #'   Default \code{FALSE}.
+#' @param fused_operator Optional fused load operator
+#'   (\code{build_fused_operator}), or the path to an \code{.rds} holding one.
+#'   Resampling and surface smoothing are linear and use template surfaces, so
+#'   they equal one fixed matrix per hemisphere; with an operator, the raw
+#'   cortical data is read directly and multiplied by \code{W} instead of
+#'   calling Workbench. It must have been built for the same
+#'   \code{brainstructures}, \code{resamp_res}, \code{smoothing} and
+#'   \code{surf_FWHM}. A file it cannot read directly (another data type or
+#'   vertex set) is loaded with Workbench instead, with a warning. A path is
+#'   read once per R process and cached, so parallel workers do not receive the
+#'   matrices with every task. Default \code{NULL} (Workbench).
 #'
 #' @return List with elements:
 #'   \item{BOLD_xii}{Loaded xifti object containing BOLD time-series}
@@ -142,13 +153,25 @@ cbind2 <- function(mat_or_NULL, to_add) {
 #'   \item{n_locations}{Total number of brain locations}
 #'
 #' @keywords internal
-load_bold_data <- function(BOLD_file, brainstructures, resamp_res, smoothing = TRUE, surf_FWHM = 5, scale = FALSE) {
-  BOLD_xii <- ciftiTools::read_cifti(BOLD_file,
-                                     brainstructures = brainstructures,
-                                     resamp_res = resamp_res)
-  if (isTRUE(smoothing)) {
-    cat("Smoothing...\n")
-    BOLD_xii <- ciftiTools::smooth_xifti(BOLD_xii, surf_FWHM = surf_FWHM, vol_FWHM = 3)
+load_bold_data <- function(BOLD_file, brainstructures, resamp_res, smoothing = TRUE, surf_FWHM = 5, scale = FALSE,
+                           fused_operator = NULL) {
+  BOLD_xii <- NULL
+  if (!is.null(fused_operator)) {
+    BOLD_xii <- tryCatch(
+      apply_fused_operator(BOLD_file, brainstructures, resamp_res, smoothing, surf_FWHM, fused_operator),
+      hrf_cifti_unsupported = function(e) {
+        warning(conditionMessage(e), "; loading this file with Workbench instead.", call. = FALSE)
+        NULL
+      })
+  }
+  if (is.null(BOLD_xii)) {
+    BOLD_xii <- ciftiTools::read_cifti(BOLD_file,
+                                       brainstructures = brainstructures,
+                                       resamp_res = resamp_res)
+    if (isTRUE(smoothing)) {
+      cat("Smoothing...\n")
+      BOLD_xii <- ciftiTools::smooth_xifti(BOLD_xii, surf_FWHM = surf_FWHM, vol_FWHM = 3)
+    }
   }
 
   if (isTRUE(scale)) {
