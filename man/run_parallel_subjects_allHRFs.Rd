@@ -4,7 +4,14 @@
 \alias{run_parallel_subjects_allHRFs}
 \title{Process subjects in parallel for allHRFs}
 \usage{
-run_parallel_subjects_allHRFs(cfg, n_cores, log_dir, work_dir, save_rss)
+run_parallel_subjects_allHRFs(
+  cfg,
+  n_cores,
+  log_dir,
+  work_dir,
+  save_rss,
+  before_dispatch = NULL
+)
 }
 \arguments{
 \item{n_cores}{Positive integer. Number of physical CPU cores to allocate
@@ -21,6 +28,11 @@ saved during processing. If relative, interpreted relative to current working
 directory. If the directory doesn't exist, it will be created. Default: "work".
 Large intermediate results are saved here to manage memory usage, especially
 in parallel processing mode.}
+
+\item{before_dispatch}{Optional function of \code{cfg}, called after the
+cluster is set up and before subjects are dispatched, returning the
+\code{cfg} to dispatch with (fit_allHRFs uses it to wait for a fused
+operator built while the workers start).}
 }
 \value{
 List of processing summaries, each containing subject_idx, status

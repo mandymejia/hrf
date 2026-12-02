@@ -241,12 +241,16 @@ fit_allHRFs <- function(
 #' @inheritParams n_cores_Param
 #' @inheritParams log_dir_Param
 #' @inheritParams work_dir_Param
+#' @param before_dispatch Optional function of \code{cfg}, called after the
+#'   cluster is set up and before subjects are dispatched, returning the
+#'   \code{cfg} to dispatch with (fit_allHRFs uses it to wait for a fused
+#'   operator built while the workers start).
 #'
 #' @return List of processing summaries, each containing subject_idx, status 
 #'   ("saved" or "error"), and file_path (for successful subjects).
 #'
 #' @keywords internal
-run_parallel_subjects_allHRFs <- function(cfg, n_cores, log_dir, work_dir, save_rss) {
+run_parallel_subjects_allHRFs <- function(cfg, n_cores, log_dir, work_dir, save_rss, before_dispatch = NULL) {
 
   if (cfg$verbose > 0) cat("Setting up parallel cluster with", n_cores, "cores\n")
 
@@ -254,10 +258,18 @@ run_parallel_subjects_allHRFs <- function(cfg, n_cores, log_dir, work_dir, save_
   log_file <- file.path(log_dir, sprintf("fit_allHRFs_log_%s.txt", format(Sys.time(), "%Y%m%d_%H%M%S")))
   message("Cluster logs will be saved to: ", normalizePath(log_file, mustWork = FALSE))
 
+  step_sec <- c()
+  t0 <- Sys.time()
   cl <- parallel::makeCluster(n_cores, outfile = log_file)
   on.exit(parallel::stopCluster(cl), add = TRUE)
+  step_sec["cluster_start"] <- as.numeric(Sys.time() - t0, units = "secs")
 
+  t0 <- Sys.time()
   setup_parallel_cluster(cl, cfg$verbose, c("cfg", "save_rss"))
+  step_sec["cluster_setup"] <- as.numeric(Sys.time() - t0, units = "secs")
+  t0 <- Sys.time()
+  if (!is.null(before_dispatch)) cfg <- before_dispatch(cfg)  # e.g. wait for the fused operator
+  step_sec["before_dispatch"] <- as.numeric(Sys.time() - t0, units = "secs")
 
   if (cfg$verbose > 0) cat("Processing subjects in parallel\n")
 
@@ -265,20 +277,23 @@ run_parallel_subjects_allHRFs <- function(cfg, n_cores, log_dir, work_dir, save_
   cat(sprintf("# fit_allHRFs progress log — %s\n", format(Sys.time())),
       file = progress_file, append = TRUE)
 
-  parallel::parLapplyLB(cl, seq_along(cfg$BOLD), function(i) {
+  t0 <- Sys.time()
+  results <- parallel::parLapplyLB(cl, seq_along(cfg$BOLD), function(i) {
     tryCatch({
       cat(sprintf("[cluster] worker started subj %d\n", i))
       result <- process_entire_subject(subject_idx = i, cfg = cfg, save_rss = save_rss)
+      save_t0 <- Sys.time()
       file_path <- save_object(result, label = sprintf("subject_%03d", i),
                                prefix = "allhrf_", tmp = FALSE, work_dir = work_dir)
+      save_sec <- as.numeric(Sys.time() - save_t0, units = "secs")
       cat(sprintf("[cluster] worker done    subj %d\n", i))
       pt <- result$phase_times %||% list()
       cat(sprintf(
-        "%s subj=%04d status=%s total=%.2f load_bold=%.2f fit_working=%.2f design_matrices=%.2f multiGLM=%.2f\n",
+        "%s subj=%04d status=%s total=%.2f load_bold=%.2f fit_working=%.2f design_matrices=%.2f multiGLM=%.2f save=%.2f\n",
         format(Sys.time(), "%H:%M:%S"), i, result$status %||% "NA",
         result$processing_time %||% NA_real_,
         pt$load_bold %||% NA_real_, pt$fit_working %||% NA_real_,
-        pt$design_matrices %||% NA_real_, pt$multiGLM %||% NA_real_
+        pt$design_matrices %||% NA_real_, pt$multiGLM %||% NA_real_, save_sec
       ), file = progress_file, append = TRUE)
       list(subject_idx = i, status = "saved", file_path = file_path,
            phase_times = result$phase_times, processing_time = result$processing_time)
@@ -290,6 +305,9 @@ run_parallel_subjects_allHRFs <- function(cfg, n_cores, log_dir, work_dir, save_
       list(subject_idx = i, status = "error", error = e$message)
     })
   })
+  step_sec["dispatch_to_last_result"] <- as.numeric(Sys.time() - t0, units = "secs")
+  attr(results, "step_sec") <- step_sec
+  results
 }
 
 #' Process subjects sequentially for allHRFs
