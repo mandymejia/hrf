@@ -6,7 +6,7 @@
 \usage{
 \method{plot}{hrf_grid}(
   x,
-  type = c("hrfs", "param_grid", "single_hrf", "multiple_hrf", "slices"),
+  type = c("hrfs", "hrfs_ttp", "param_grid", "single_hrf", "multiple_hrf", "slices"),
   hrf_idx = 1,
   tapered = TRUE,
   colors = NULL,

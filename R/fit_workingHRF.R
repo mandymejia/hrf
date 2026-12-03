@@ -93,7 +93,8 @@ report_design_fit_errors <- function(subject_results, verbose = 1) {
 #'
 #' @keywords internal
 create_activation_masks <- function(subject_results, alpha = 0.01, min_active_subjects, min_active_pct = 0.25, verbose = 1) {
-  successful_subjects <- which(sapply(subject_results, function(x) x$status == "success"))
+  # A failed subject has no working fit (NULL) or a non-"success" status.
+  successful_subjects <- which(vapply(subject_results, function(x) identical(x$status, "success"), logical(1)))
   n_successful <- length(successful_subjects)
 
   if(n_successful == 0) {

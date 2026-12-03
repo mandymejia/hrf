@@ -4,7 +4,12 @@
 \alias{regularize_allHRFs}
 \title{Build the Population HRF Template from fit_allHRFs Results}
 \usage{
-regularize_allHRFs(workingHRF_results, allHRF_results, verbose = 1)
+regularize_allHRFs(
+  workingHRF_results,
+  allHRF_results,
+  verbose = 1,
+  rss_sums = NULL
+)
 }
 \arguments{
 \item{workingHRF_results}{Output of \code{fit_workingHRF()}. Supplies
@@ -15,13 +20,17 @@ geometry template.}
 grid and per-subject RSS matrices.}
 
 \item{verbose}{Integer verbosity.}
+
+\item{rss_sums}{Optional precomputed \code{list(sum_rss, n_contributing)}
+(as \code{sum_rss_across_subjects} returns); used by \code{fit_allHRFs},
+which accumulates them in subject order while subjects finish.}
 }
 \value{
 A list with class \code{"regularizeHRFs"}:
 \describe{
-\item{pop_avg}{Per-voxel winner: columns \code{voxel, a1,
+\item{pop_best}{Per-voxel winner: columns \code{voxel, a1,
       b1, c} (values come straight off the grid).}
-\item{winning_c}{Modal c across pop_avg (scalar).}
+\item{winning_c}{Modal c across pop_best (scalar).}
 \item{hrf_grid}{HRF grid with \code{time_to_peak} + \code{FWHM} columns added.}
 \item{mask_prop_NA}{Population activation mask (passed through).}
 \item{winning_k}{Grid index per voxel picked by argmin; \code{mode_k}

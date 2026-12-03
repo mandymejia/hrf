@@ -6,7 +6,7 @@
 \usage{
 \method{plot}{regularizeHRFs}(
   x,
-  type = c("pop_avg", "pop_avg_continuous", "mean_all", "mean", "param_heatmap"),
+  type = c("pop_best", "param_heatmap", "param_grid", "slices", "hrfs"),
   ...
 )
 }
@@ -25,13 +25,12 @@ Invisibly returns the plot object.
 \description{
 Diagnostic plots for the offset-based regularize output.
 \itemize{
-\item \code{"pop_avg"} – population-average HRF parameter map (brain
-surface, grid-snapped values from \code{x$pop_avg}).
-\item \code{"mean_all"} – mean of raw per-subject best a1/b1/c across ALL
-subjects (no activation filter), from \code{x$best_params_df}.
-\item \code{"mean"} – mean of raw per-subject best a1/b1/c, restricted to
-subjects activated at each voxel (\code{best_params_df$mask == TRUE}).
+\item \code{"pop_best"} – population-average HRF parameter map (brain
+surface, grid-snapped values from \code{x$pop_best}).
 \item \code{"param_heatmap"} – frequency heatmap of per-subject best HRF
 parameters on the underlying HRF grid.
+\item \code{"param_grid"}, \code{"slices"}, \code{"hrfs"} – grid-shape
+methodology figures drawn from the grid this run actually fit
+(\code{x$hrf_grid}), delegated to \code{\link{plot.hrf_grid}}.
 }
 }

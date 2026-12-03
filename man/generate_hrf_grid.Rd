@@ -11,7 +11,8 @@ generate_hrf_grid(
   b1_step = 0.25,
   c_vals = c(1/6, 0),
   time_to_peak_min = 2,
-  peak2_time_max = 22.74
+  peak2_time_max = 22.74,
+  taper_c0 = c("peak", "none")
 )
 }
 \arguments{
@@ -33,6 +34,12 @@ Default: 2.}
 
 \item{peak2_time_max}{Numeric. Maximum allowed undershoot peak time in seconds.
 Default: 22.74.}
+
+\item{taper_c0}{How HRFs without an undershoot (\code{c = 0}) that haven't
+settled by 30 s are tapered: \code{"peak"} (default) tapers them from
+their peak to 0 at 30 s; \code{"none"} leaves them untapered. The grid
+keeps the setting (in \code{call_params}), so the design matrices, HRF
+metrics, plots and \code{fit_bestHRF} all follow it.}
 }
 \value{
 Data frame with columns a1, b1, c, a2, b2 containing valid

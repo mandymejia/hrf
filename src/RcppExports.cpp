@@ -10,6 +10,32 @@ Rcpp::Rostream<true>&  Rcpp::Rcout = Rcpp::Rcpp_cout_get();
 Rcpp::Rostream<false>& Rcpp::Rcerr = Rcpp::Rcpp_cerr_get();
 #endif
 
+// add_rows_inplace
+void add_rows_inplace(Rcpp::NumericMatrix acc, Rcpp::NumericMatrix x, Rcpp::IntegerVector rows, int offset);
+RcppExport SEXP _hrf_add_rows_inplace(SEXP accSEXP, SEXP xSEXP, SEXP rowsSEXP, SEXP offsetSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type acc(accSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type x(xSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type rows(rowsSEXP);
+    Rcpp::traits::input_parameter< int >::type offset(offsetSEXP);
+    add_rows_inplace(acc, x, rows, offset);
+    return R_NilValue;
+END_RCPP
+}
+// greedy_colour
+Rcpp::IntegerVector greedy_colour(Rcpp::NumericMatrix xyz, double separation, Rcpp::IntegerVector order);
+RcppExport SEXP _hrf_greedy_colour(SEXP xyzSEXP, SEXP separationSEXP, SEXP orderSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type xyz(xyzSEXP);
+    Rcpp::traits::input_parameter< double >::type separation(separationSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type order(orderSEXP);
+    rcpp_result_gen = Rcpp::wrap(greedy_colour(xyz, separation, order));
+    return rcpp_result_gen;
+END_RCPP
+}
 // say_hello
 void say_hello();
 RcppExport SEXP _hrf_say_hello() {
@@ -21,6 +47,8 @@ END_RCPP
 }
 
 static const R_CallMethodDef CallEntries[] = {
+    {"_hrf_add_rows_inplace", (DL_FUNC) &_hrf_add_rows_inplace, 4},
+    {"_hrf_greedy_colour", (DL_FUNC) &_hrf_greedy_colour, 3},
     {"_hrf_say_hello", (DL_FUNC) &_hrf_say_hello, 0},
     {NULL, NULL, 0}
 };

@@ -93,30 +93,23 @@ GLM_multi <- function(y, X, X2, Xc=NULL, verbose=TRUE) {
   # }
   #noHRF <- (RSS_OS[,2] < RSS_OS[,1]) #for which locations is the null model RSS less than the canonical error RSS
 
-  #loop over models
+  # Fit all models at once. Every model shares the intercept + nuisance columns
+  # and differs only in its nK task columns, so by Frisch-Waugh-Lovell each
+  # model's RSS equals that of regressing the nuisance-residualized y on its
+  # nuisance-residualized task columns. Residualize once, stack every model's
+  # task columns, and one crossprod gives all task-by-location products.
   nP <- dim(X)[3]
-  RSS <- matrix(NA, nrow=nV_D, ncol=nP) #keep track of residual sum of squares (proxy for R^2 or AIC)
-
-  if(verbose > 0) { cat('\tFitting models: Model ') }
-  for(pp in 1:nP){
-    if(verbose > 0) { cat(paste0(pp,'\t')) }
-
-    X_sp <- cbind(X[,,pp], rep(1, nT), X2) #combine design with intercept and nuisance
-
-    #1. Compute residual SD
-
-    XtX_inv_pp <- try(Matrix::solve(Matrix::crossprod(X_sp)))
-    if (inherits(XtX_inv_pp, "try-error")) {
-      warning(paste0("Numerical instability in design matrix for model ",pp))
-    }
-    coef_pp <- XtX_inv_pp %*% t(X_sp) %*% y
-    resid_pp <- y - X_sp %*% coef_pp #TxV matrix
-    RSS[,pp] <- sqrt(colSums(resid_pp^2)/(nT - ncol(X_sp)))
-  }
-  if (verbose > 0) { cat("\n") }
+  if (verbose > 0) { cat('\tFitting', nP, 'models\n') }
+  RSS <- multi_model_rss(y, X, X2)
 
   #determine best model (minimum residual squared error)
-  bestmodel <- apply(RSS, 1, function(x){
+  bestmodel <- if (!anyNA(RSS)) {
+    # Vectorized form of the per-row rule below: first minimum, NA where every model fits equally.
+    wm <- max.col(-RSS, ties.method = "first")
+    wm[matrixStats::rowMins(RSS) == matrixStats::rowMaxs(RSS)] <- NA
+    # apply() returns logical when every location is NA (e.g. a one-model grid)
+    if (all(is.na(wm))) as.logical(wm) else wm
+  } else apply(RSS, 1, function(x){
     wm <- which.min(x)
     varx <- var(x, na.rm=TRUE)
     if(is.na(varx)) varx <- 0
@@ -130,4 +123,41 @@ GLM_multi <- function(y, X, X2, Xc=NULL, verbose=TRUE) {
     pvalF = pvalF,
     RSS = RSS
   )
+}
+
+#' Residual SD of every candidate design, fit jointly
+#'
+#' For each model \code{p}, fits \code{y ~ X[,,p] + intercept + X2} and returns
+#' \code{sqrt(RSS / (nT - ncol))} per location, without forming any per-model
+#' residual matrix (see \code{GLM_multi}).
+#'
+#' @param y nT x V data.
+#' @param X nT x nK x nP task designs.
+#' @param X2 nT x nN nuisance matrix, or \code{NULL}.
+#' @return V x nP matrix.
+#' @keywords internal
+multi_model_rss <- function(y, X, X2) {
+  nT <- nrow(y); nK <- dim(X)[2]; nP <- dim(X)[3]
+  shared <- cbind(rep(1, nT), X2)
+  qr_shared <- qr(shared)
+  if (qr_shared$rank < ncol(shared)) warning("Intercept + nuisance columns are rank deficient")
+  y_res <- qr.resid(qr_shared, y)
+  y_ss <- colSums(y_res^2)
+  X_res <- qr.resid(qr_shared, matrix(X, nT, nK * nP))
+  XtY <- crossprod(X_res, y_res)  # (nK * nP) x V: the one large product
+  dof <- nT - (nK + ncol(shared))
+
+  RSS <- matrix(NA_real_, ncol(y), nP)
+  for (pp in seq_len(nP)) {
+    cols <- (pp - 1) * nK + seq_len(nK)
+    R <- tryCatch(chol(crossprod(X_res[, cols, drop = FALSE])), error = function(e) NULL)
+    if (is.null(R)) {
+      warning(paste0("Numerical instability in design matrix for model ", pp))
+      next
+    }
+    # ||P_X y||^2 = ||R^-T X'y||^2, so RSS = ||y||^2 - that (per location)
+    explained <- colSums(backsolve(R, XtY[cols, , drop = FALSE], transpose = TRUE)^2)
+    RSS[, pp] <- sqrt(pmax(y_ss - explained, 0) / dof)
+  }
+  RSS
 }

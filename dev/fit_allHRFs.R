@@ -84,10 +84,7 @@ plot(combo, type = "design", which = "all",     subject = 1, hrf_idx = 19)
 plot(combo, type = "design", which = "all",     subject = 1, hrf_idx = 21)
 
 # regularize types
-plot(combo, type = "pop_avg",            param = "a1")
-plot(combo, type = "pop_avg_continuous", param = "a1")
-plot(combo, type = "mean_all",           param = "a1")
-plot(combo, type = "mean",               param = "a1")
+plot(combo, type = "pop_best",           param = "a1")
 plot(combo, type = "param_heatmap")
 
 # hrf_grid preview (independent of combo)

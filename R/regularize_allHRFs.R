@@ -16,12 +16,15 @@
 #' @param allHRF_results Output of \code{fit_allHRFs()}. Supplies the HRF
 #'   grid and per-subject RSS matrices.
 #' @param verbose Integer verbosity.
+#' @param rss_sums Optional precomputed \code{list(sum_rss, n_contributing)}
+#'   (as \code{sum_rss_across_subjects} returns); used by \code{fit_allHRFs},
+#'   which accumulates them in subject order while subjects finish.
 #'
 #' @return A list with class \code{"regularizeHRFs"}:
 #'   \describe{
-#'     \item{pop_avg}{Per-voxel winner: columns \code{voxel, a1,
+#'     \item{pop_best}{Per-voxel winner: columns \code{voxel, a1,
 #'       b1, c} (values come straight off the grid).}
-#'     \item{winning_c}{Modal c across pop_avg (scalar).}
+#'     \item{winning_c}{Modal c across pop_best (scalar).}
 #'     \item{hrf_grid}{HRF grid with \code{time_to_peak} + \code{FWHM} columns added.}
 #'     \item{mask_prop_NA}{Population activation mask (passed through).}
 #'     \item{winning_k}{Grid index per voxel picked by argmin; \code{mode_k}
@@ -29,13 +32,14 @@
 #'   }
 #'
 #' @export
-regularize_allHRFs <- function(workingHRF_results, allHRF_results, verbose = 1) {
+regularize_allHRFs <- function(workingHRF_results, allHRF_results, verbose = 1, rss_sums = NULL) {
 
   # Step 1: attach t2p / FWHM columns to the HRF grid (downstream consumers use them).
   hrf_grid <- add_grid_metrics(allHRF_results$hrf_grid)
 
-  # Step 2: stream per-candidate RSS sums across activated subjects.
-  agg <- sum_rss_across_subjects(
+  # Step 2: stream per-candidate RSS sums across activated subjects (unless
+  # fit_allHRFs already accumulated them, in subject order, during its loop).
+  agg <- if (!is.null(rss_sums)) rss_sums else sum_rss_across_subjects(
     subject_results = allHRF_results$subject_results,
     subj_masks      = workingHRF_results$activation_masks$masks,
     n_candidates    = nrow(hrf_grid),
@@ -60,7 +64,7 @@ regularize_allHRFs <- function(workingHRF_results, allHRF_results, verbose = 1) 
     verbose      = verbose
   )
 
-  # Step 5: assemble the regularize result (pop_avg + xifti template).
+  # Step 5: assemble the regularize result (pop_best + xifti template).
   build_regularize_result(
     winning_k          = winning_k,
     hrf_grid           = hrf_grid,
@@ -77,7 +81,7 @@ regularize_allHRFs <- function(workingHRF_results, allHRF_results, verbose = 1) 
 #' Step 1: attach t2p / FWHM columns to the HRF grid
 #' @keywords internal
 add_grid_metrics <- function(hrf_grid) {
-  m <- get_hrf_metrics(hrf_grid$a1, hrf_grid$b1, hrf_grid$c)
+  m <- get_hrf_metrics(hrf_grid$a1, hrf_grid$b1, hrf_grid$c, taper_c0 = grid_taper_c0(hrf_grid))
   hrf_grid$time_to_peak <- m$time_to_peak
   hrf_grid$FWHM         <- m$FWHM
   hrf_grid
@@ -94,38 +98,88 @@ add_grid_metrics <- function(hrf_grid) {
 sum_rss_across_subjects <- function(subject_results, subj_masks, n_candidates, verbose = 1) {
   n_voxels   <- nrow(subj_masks)
   n_subjects <- ncol(subj_masks)
-  stopifnot(length(subject_results) == n_subjects)
+  # Mask columns are the successful subjects, named by subject index
+  # (create_activation_masks); otherwise there is one column per subject.
+  subj_idx <- suppressWarnings(as.integer(colnames(subj_masks)))
+  if (length(subj_idx) != n_subjects || anyNA(subj_idx) || !all(subj_idx %in% seq_along(subject_results))) {
+    stopifnot(length(subject_results) == n_subjects)
+    subj_idx <- seq_len(n_subjects)
+  }
 
   if (verbose > 0) {
     cat(sprintf("Streaming RSS: %d subjects x %d voxels x %d candidates\n",
                 n_subjects, n_voxels, n_candidates))
   }
 
-  sum_rss        <- matrix(0, nrow = n_voxels, ncol = n_candidates)
-  n_contributing <- integer(n_voxels)
-
+  acc <- new_rss_accumulator(n_voxels, n_candidates)
   for (i in seq_len(n_subjects)) {
     if (verbose > 0 && (i %% 100 == 0 || i == n_subjects)) {
       cat(sprintf("  subject %d/%d\n", i, n_subjects))
     }
-    subj <- subject_results[[i]]
-    if (is.null(subj) || is.null(subj$glm_result)) next
-    RSS <- rbind(subj$glm_result$mGLM0s$cortexL$RSS,
-                 subj$glm_result$mGLM0s$cortexR$RSS)
-    if (is.null(RSS) || nrow(RSS) == 0L) {
-      warning("Subject ", i,
-              " has no RSS. Was fit_allHRFs run with save_rss = TRUE? Skipping.")
-      next
-    }
-    mask_v <- as.logical(subj_masks[, i])
-    valid  <- which(mask_v & !is.na(RSS[, 1]))
-    if (length(valid) == 0) next
-
-    sum_rss[valid, ]      <- sum_rss[valid, ] + RSS[valid, ]
-    n_contributing[valid] <- n_contributing[valid] + 1L
+    accumulate_subject_rss(acc, subject_results[[subj_idx[i]]], as.logical(subj_masks[, i]), subj_idx[i])
   }
 
-  list(sum_rss = sum_rss, n_contributing = n_contributing)
+  list(sum_rss = acc$sum_rss, n_contributing = acc$n_contributing)
+}
+
+# multiGLM's per-structure results (glm_result$mGLM0s), in xifti row order.
+glm_structures <- c("cortexL", "cortexR", "subcort")
+
+#' Drop every structure's per-model RSS from a subject result
+#' @param subj One subject's fit_allHRFs result.
+#' @return \code{subj} without RSS.
+#' @keywords internal
+drop_subject_rss <- function(subj) {
+  if (is.null(subj$glm_result$mGLM0s)) return(subj)
+  for (s in names(subj$glm_result$mGLM0s)) subj$glm_result$mGLM0s[[s]]$RSS <- NULL
+  subj
+}
+
+#' Running per-candidate RSS sums across subjects
+#'
+#' @param n_voxels,n_candidates Dimensions of the sums.
+#' @return Environment holding \code{sum_rss} (voxels x candidates, updated in
+#'   place) and \code{n_contributing} (subjects added per voxel).
+#' @keywords internal
+new_rss_accumulator <- function(n_voxels, n_candidates) {
+  acc <- new.env(parent = emptyenv())
+  acc$sum_rss <- matrix(0, nrow = n_voxels, ncol = n_candidates)
+  acc$n_contributing <- integer(n_voxels)
+  acc
+}
+
+#' Add one subject's RSS at its activated voxels to the running sums
+#'
+#' Subjects must be added in subject order for the sums to be reproducible
+#' bit for bit (floating-point addition is order dependent).
+#'
+#' @param acc From \code{new_rss_accumulator}.
+#' @param subj One subject's fit_allHRFs result (needs \code{glm_result} RSS).
+#' @param mask_v Logical activation mask over voxels for this subject.
+#' @param i Subject index (for messages).
+#' @keywords internal
+accumulate_subject_rss <- function(acc, subj, mask_v, i) {
+  if (is.null(subj) || is.null(subj$glm_result)) return(invisible(acc))
+  # Structures stack as rows in xifti order (left cortex, right cortex,
+  # subcortex), as the masks do; each is added in place at its row offset
+  # rather than rbind-ing a new matrix per subject.
+  hemi_rss <- Filter(Negate(is.null), lapply(subj$glm_result$mGLM0s[intersect(glm_structures, names(subj$glm_result$mGLM0s))],
+                                             `[[`, "RSS"))
+  if (!length(hemi_rss) || sum(vapply(hemi_rss, nrow, integer(1))) == 0L) {
+    warning("Subject ", i,
+            " has no RSS. Was fit_allHRFs run with save_rss = TRUE? Skipping.")
+    return(invisible(acc))
+  }
+  offset <- 0L
+  valid <- integer(0)
+  for (RSS in hemi_rss) {
+    rows <- which(mask_v[offset + seq_len(nrow(RSS))] & !is.na(RSS[, 1]))
+    add_rows_inplace(acc$sum_rss, RSS, rows, offset)
+    valid <- c(valid, offset + rows)
+    offset <- offset + nrow(RSS)
+  }
+  if (length(valid)) acc$n_contributing[valid] <- acc$n_contributing[valid] + 1L
+  invisible(acc)
 }
 
 
@@ -178,7 +232,7 @@ modal_unmask <- function(winning_k, mask_prop_NA, hrf_grid, verbose = 1) {
 }
 
 
-#' Step 5: assemble the pop_avg + regularize result object
+#' Step 5: assemble the pop_best + regularize result object
 #'
 #' @keywords internal
 build_regularize_result <- function(winning_k, hrf_grid, mask_prop_NA, workingHRF_results, verbose = 1) {
@@ -186,7 +240,7 @@ build_regularize_result <- function(winning_k, hrf_grid, mask_prop_NA, workingHR
   # plot.regularizeHRFs (references them by name). Values are looked up from
   # the grid at each voxel's winning candidate -- semantically "winner's t2p"
   # rather than "mean t2p across subjects".
-  pop_avg <- data.frame(
+  pop_best <- data.frame(
     voxel      = seq_along(winning_k),
     a1 = hrf_grid$a1[winning_k],
     b1 = hrf_grid$b1[winning_k],
@@ -195,12 +249,12 @@ build_regularize_result <- function(winning_k, hrf_grid, mask_prop_NA, workingHR
     fwhm_mean  = hrf_grid$FWHM[winning_k]
   )
 
-  valid_c   <- pop_avg$c[!is.na(pop_avg$c)]
+  valid_c   <- pop_best$c[!is.na(pop_best$c)]
   winning_c <- if (length(valid_c) == 0) NA_real_
                else as.numeric(names(sort(table(valid_c), decreasing = TRUE))[1])
 
   result <- list(
-    pop_avg      = pop_avg,
+    pop_best     = pop_best,
     winning_c    = winning_c,
     hrf_grid     = hrf_grid,
     mask_prop_NA = mask_prop_NA,
@@ -226,11 +280,13 @@ build_regularize_result <- function(winning_k, hrf_grid, mask_prop_NA, workingHR
 #' @param b1 First scale parameter
 #' @param c Undershoot amplitude
 #' @param tapered Whether to apply tapering for c > 0 HRFs
+#' @param taper_c0 How c = 0 HRFs are tapered when \code{tapered}: \code{"peak"}
+#'   (default) or \code{"none"} (see \code{\link{generate_hrf_grid}}).
 #'
 #' @return Data.frame with columns a1, b1, c, time_to_peak, FWHM
 #'
 #' @keywords internal
-get_hrf_metrics <- function(a1, b1, c, tapered = TRUE) {
+get_hrf_metrics <- function(a1, b1, c, tapered = TRUE, taper_c0 = "peak") {
   n <- length(a1)
   time_to_peak <- numeric(n)
   FWHM <- numeric(n)
@@ -268,6 +324,11 @@ get_hrf_metrics <- function(a1, b1, c, tapered = TRUE) {
       } else {
         hrf_use <- hrf_raw
       }
+    } else if (tapered && c_i == 0 && taper_c0 == "peak" &&
+               abs(hrf_raw[which.min(abs(inds - 30))]) > .HRF_THRESHOLD) {
+      # No undershoot (taper_c0 = "peak"): from the peak, as in the design matrices
+      hrf_use <- HRF_calc(t = inds, deriv = 0, a1 = a1_i, b1 = b1_i, a2 = a2_i, b2 = b2_i, c = 0,
+                          taper_start = inds[which.max(hrf_raw)], taper_end = 30, taper_power = 1)
     } else {
       hrf_use <- hrf_raw
     }

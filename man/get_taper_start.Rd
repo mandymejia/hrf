@@ -4,7 +4,7 @@
 \alias{get_taper_start}
 \title{Calculate taper start time for HRF}
 \usage{
-get_taper_start(a1, b1, a2, b2, c, TR, deriv = NULL)
+get_taper_start(a1, b1, a2, b2, c, TR, deriv = NULL, taper_c0 = "peak")
 }
 \arguments{
 \item{a1}{Shape parameter for the positive gamma function}
@@ -20,6 +20,9 @@ get_taper_start(a1, b1, a2, b2, c, TR, deriv = NULL)
 \item{TR}{Time repetition in seconds}
 
 \item{deriv}{Derivative order (default NULL, passed to HRF_calc)}
+
+\item{taper_c0}{\code{"peak"} (default) or \code{"none"}: how an HRF without
+an undershoot is tapered (see \code{\link{generate_hrf_grid}}).}
 }
 \value{
 Numeric taper start time in seconds, or NULL if no tapering needed
@@ -27,6 +30,8 @@ Numeric taper start time in seconds, or NULL if no tapering needed
 \description{
 Determines when to start tapering the hemodynamic response function (HRF)
 based on the location of the undershoot peak. Returns NULL if no tapering
-is needed (no undershoot or HRF resolves by 30 seconds).
+is needed (HRF resolves by 30 seconds, or no undershoot with
+\code{taper_c0 = "none"}). An HRF without an undershoot that hasn't
+resolved by 30 seconds is otherwise tapered from its peak.
 }
 \keyword{internal}

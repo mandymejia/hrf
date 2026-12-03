@@ -78,7 +78,7 @@ BayesGLM_argChecks <- function(
   stopifnot(fMRItools::is_1(aic, "logical"))
 
   stopifnot(fMRItools::is_1(n_threads, "numeric"))
-  stopifnot(n_threads <= parallel::detectCores())
+  stopifnot(n_threads <= n_cores_available())
 
   if (isTRUE(return_INLA)) {
     message("Setting `return_INLA` to 'trimmed'"); return_INLA <- "trimmed"
@@ -104,4 +104,17 @@ BayesGLM_argChecks <- function(
     do_pw = do_pw,
     return_INLA=return_INLA
   )
+}
+
+# Core count, looked up once per R process: on Linux parallel::detectCores()
+# shells out (grep /proc/cpuinfo | wc), which per call and per parallel worker
+# piles up on many-core nodes. The machine's core count does not change.
+.core_count_cache <- new.env(parent = emptyenv())
+
+#' Number of cores (\code{parallel::detectCores()}), cached per R process
+#' @return Integer.
+#' @keywords internal
+n_cores_available <- function() {
+  if (is.null(.core_count_cache$n)) .core_count_cache$n <- parallel::detectCores()
+  .core_count_cache$n
 }

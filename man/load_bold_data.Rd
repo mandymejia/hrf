@@ -10,7 +10,8 @@ load_bold_data(
   resamp_res,
   smoothing = TRUE,
   surf_FWHM = 5,
-  scale = FALSE
+  scale = FALSE,
+  fused_operator = NULL
 )
 }
 \arguments{
@@ -37,6 +38,18 @@ Gaussian surface smoothing kernel in millimeters. Only used if
 per voxel: \code{(BOLD - mu) / mu * 100} where \code{mu} is the voxel's
 temporal mean. Errors out if any voxel has \code{|mu| < 1e-6} (PSC undefined).
 Default \code{FALSE}.}
+
+\item{fused_operator}{Optional fused load operator
+(\code{build_fused_operator}), or the path to an \code{.rds} holding one.
+Resampling and surface smoothing are linear and use template surfaces, so
+they equal one fixed matrix per hemisphere; with an operator, the raw
+cortical data is read directly and multiplied by \code{W} instead of
+calling Workbench. It must have been built for the same
+\code{brainstructures}, \code{resamp_res}, \code{smoothing} and
+\code{surf_FWHM}. A file it cannot read directly (another data type or
+vertex set) is loaded with Workbench instead, with a warning. A path is
+read once per R process and cached, so parallel workers do not receive the
+matrices with every task. Default \code{NULL} (Workbench).}
 }
 \value{
 List with elements:

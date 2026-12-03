@@ -9,7 +9,8 @@ load_object(
   file_path = NULL,
   prefix = "qs_obj_",
   tmp = TRUE,
-  delete_after_load = TRUE
+  delete_after_load = TRUE,
+  nthreads = 1L
 )
 }
 \arguments{
@@ -22,6 +23,9 @@ load_object(
 \item{tmp}{Logical; only used if loading by label. TRUE = \code{tempdir()}, FALSE = \verb{./work/}}
 
 \item{delete_after_load}{Whether to delete the file after reading. Defaults to TRUE.}
+
+\item{nthreads}{Decompression threads for \code{qs2::qs_read} (same result at
+any count). Defaults to 1.}
 }
 \value{
 Deserialized R object.

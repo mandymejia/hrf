@@ -44,6 +44,11 @@
 #'   Default: 2.
 #' @param peak2_time_max Numeric. Maximum allowed undershoot peak time in seconds.
 #'   Default: 22.74.
+#' @param taper_c0 How HRFs without an undershoot (\code{c = 0}) that haven't
+#'   settled by 30 s are tapered: \code{"peak"} (default) tapers them from
+#'   their peak to 0 at 30 s; \code{"none"} leaves them untapered. The grid
+#'   keeps the setting (in \code{call_params}), so the design matrices, HRF
+#'   metrics, plots and \code{fit_bestHRF} all follow it.
 #'
 #' @return Data frame with columns a1, b1, c, a2, b2 containing valid
 #'   HRF parameter combinations.
@@ -56,13 +61,15 @@ generate_hrf_grid <- function(
     b1_step          = 0.25,
     c_vals           = c(1/6, 0),
     time_to_peak_min = 2,
-    peak2_time_max   = 22.74
+    peak2_time_max   = 22.74,
+    taper_c0         = c("peak", "none")
 ) {
   TR <- 2  # Hardcoded
   sr_factor <- 100  # super-resolution factor
   # canonical SPM defaults
   a1_spm <- 6
   b1_spm <- 1
+  taper_c0 <- match.arg(taper_c0)
 
   # 1) raw grid
   a1_seq <- seq(a1_range[1], a1_range[2], by = a1_step)
@@ -124,7 +131,8 @@ generate_hrf_grid <- function(
     c_vals = c_vals,
     sr_factor = sr_factor,
     time_to_peak_min = time_to_peak_min,
-    peak2_time_max = peak2_time_max
+    peak2_time_max = peak2_time_max,
+    taper_c0 = taper_c0
   )
 
   class(result) <- c("hrf_grid", "data.frame")

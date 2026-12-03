@@ -135,6 +135,17 @@ cbind2 <- function(mat_or_NULL, to_add) {
 #'   per voxel: \code{(BOLD - mu) / mu * 100} where \code{mu} is the voxel's
 #'   temporal mean. Errors out if any voxel has \code{|mu| < 1e-6} (PSC undefined).
 #'   Default \code{FALSE}.
+#' @param fused_operator Optional fused load operator
+#'   (\code{build_fused_operator}), or the path to an \code{.rds} holding one.
+#'   Resampling and surface smoothing are linear and use template surfaces, so
+#'   they equal one fixed matrix per hemisphere; with an operator, the raw
+#'   cortical data is read directly and multiplied by \code{W} instead of
+#'   calling Workbench. It must have been built for the same
+#'   \code{brainstructures}, \code{resamp_res}, \code{smoothing} and
+#'   \code{surf_FWHM}. A file it cannot read directly (another data type or
+#'   vertex set) is loaded with Workbench instead, with a warning. A path is
+#'   read once per R process and cached, so parallel workers do not receive the
+#'   matrices with every task. Default \code{NULL} (Workbench).
 #'
 #' @return List with elements:
 #'   \item{BOLD_xii}{Loaded xifti object containing BOLD time-series}
@@ -142,13 +153,25 @@ cbind2 <- function(mat_or_NULL, to_add) {
 #'   \item{n_locations}{Total number of brain locations}
 #'
 #' @keywords internal
-load_bold_data <- function(BOLD_file, brainstructures, resamp_res, smoothing = TRUE, surf_FWHM = 5, scale = FALSE) {
-  BOLD_xii <- ciftiTools::read_cifti(BOLD_file,
-                                     brainstructures = brainstructures,
-                                     resamp_res = resamp_res)
-  if (isTRUE(smoothing)) {
-    cat("Smoothing...\n")
-    BOLD_xii <- ciftiTools::smooth_xifti(BOLD_xii, surf_FWHM = surf_FWHM, vol_FWHM = 3)
+load_bold_data <- function(BOLD_file, brainstructures, resamp_res, smoothing = TRUE, surf_FWHM = 5, scale = FALSE,
+                           fused_operator = NULL) {
+  BOLD_xii <- NULL
+  if (!is.null(fused_operator)) {
+    BOLD_xii <- tryCatch(
+      apply_fused_operator(BOLD_file, brainstructures, resamp_res, smoothing, surf_FWHM, fused_operator),
+      hrf_cifti_unsupported = function(e) {
+        warning(conditionMessage(e), "; loading this file with Workbench instead.", call. = FALSE)
+        NULL
+      })
+  }
+  if (is.null(BOLD_xii)) {
+    BOLD_xii <- ciftiTools::read_cifti(BOLD_file,
+                                       brainstructures = brainstructures,
+                                       resamp_res = resamp_res)
+    if (isTRUE(smoothing)) {
+      cat("Smoothing...\n")
+      BOLD_xii <- ciftiTools::smooth_xifti(BOLD_xii, surf_FWHM = surf_FWHM, vol_FWHM = 3)
+    }
   }
 
   if (isTRUE(scale)) {
@@ -201,11 +224,27 @@ make_inds <- function(TR, upsample = 100, duration = 40) {
   seq(1 / upsample, max_index, 1 / upsample) * TR
 }
 
+# Undershoot c as label text: "0", a unit fraction ("1/6", "1/12") when 1/c is a whole
+# number, otherwise 3 significant digits.
+format_c <- function(c) {
+  k <- 1 / c
+  ifelse(c == 0, "0", ifelse(abs(k - round(k)) < 1e-3, paste0("1/", round(k)), as.character(signif(c, 3))))
+}
+
+# How a grid's HRFs without an undershoot (c = 0) are tapered (generate_hrf_grid's taper_c0);
+# "peak", the default, for grids that don't record it.
+grid_taper_c0 <- function(hrf_grid) {
+  m <- attr(hrf_grid, "call_params")$taper_c0
+  if (is.null(m)) "peak" else m
+}
+
 #' Calculate taper start time for HRF
 #'
 #' Determines when to start tapering the hemodynamic response function (HRF)
 #' based on the location of the undershoot peak. Returns NULL if no tapering
-#' is needed (no undershoot or HRF resolves by 30 seconds).
+#' is needed (HRF resolves by 30 seconds, or no undershoot with
+#' \code{taper_c0 = "none"}). An HRF without an undershoot that hasn't
+#' resolved by 30 seconds is otherwise tapered from its peak.
 #'
 #' @param a1 Shape parameter for the positive gamma function
 #' @param b1 Scale parameter for the positive gamma function
@@ -214,12 +253,14 @@ make_inds <- function(TR, upsample = 100, duration = 40) {
 #' @param c Amplitude of the undershoot (0 = no undershoot)
 #' @param TR Time repetition in seconds
 #' @param deriv Derivative order (default NULL, passed to HRF_calc)
+#' @param taper_c0 \code{"peak"} (default) or \code{"none"}: how an HRF without
+#'   an undershoot is tapered (see \code{\link{generate_hrf_grid}}).
 #'
 #' @return Numeric taper start time in seconds, or NULL if no tapering needed
 #'
 #' @keywords internal
-get_taper_start <- function(a1, b1, a2, b2, c, TR, deriv = NULL) {
-  if (c == 0) return(NULL)     # Return NULL if no undershoot
+get_taper_start <- function(a1, b1, a2, b2, c, TR, deriv = NULL, taper_c0 = "peak") {
+  if (c == 0 && taper_c0 == "none") return(NULL)     # no undershoot, taper_c0 = "none": untapered
 
   inds <- make_inds(TR)
   hrf_vals <- hrf::HRF_calc(   # Calculate HRF values
@@ -234,6 +275,7 @@ get_taper_start <- function(a1, b1, a2, b2, c, TR, deriv = NULL) {
   # Check if HRF at 30 seconds is below threshold
   if (abs(hrf_vals[which.min(abs(inds - 30))]) <= .HRF_THRESHOLD) { return(NULL)}
 
+  if (c == 0) return(inds[which.max(hrf_vals)])   # no undershoot: from the peak
   peak2_time <- inds[which.min(hrf_vals)]   # Calculate taper_start
   taper_start <- min(peak2_time, 25)
 

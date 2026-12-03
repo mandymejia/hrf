@@ -31,6 +31,15 @@
 #' @inheritParams n_cores_Param
 #' @inheritParams log_dir_Param
 #' @inheritParams work_dir_Param
+#' @param fused_operator Load BOLD through a fused resample + smooth operator
+#'   instead of running Workbench per subject (see \code{\link{load_bold_data}}).
+#'   \code{TRUE} builds one for this run's \code{brainstructures},
+#'   \code{resamp_res}, \code{smoothing} and \code{surf_FWHM} from the
+#'   first subject's file (\code{build_fused_operator}; verified, about a
+#'   minute, overlapping the worker start-up); an operator or its \code{.rds}
+#'   path reuses one built for the same settings. If the settings are not
+#'   supported or the build fails, subjects load with Workbench (warning).
+#'   Default \code{NULL} (Workbench).
 #' @param save_rss Logical. If \code{TRUE}, store per-voxel RSS for every HRF
 #'   model in each subject's saved \code{.qs} so downstream callers can use
 #'   lookup mode. If \code{FALSE} (default), the RSS is dropped on save.
@@ -42,8 +51,8 @@
 #'   \item{\code{fit_workingHRF}}{class \code{"workingHRF"}: activation_masks,
 #'     per-subject working GLMs, hrf_params.}
 #'   \item{\code{fit_allHRFs}}{class \code{"allHRFs"}: per-subject 25-candidate
-#'     GLM cache (path attr "result_paths"), best_params_results, hrf_grid.}
-#'   \item{\code{regularize_allHRFs}}{class \code{"regularizeHRFs"}: pop_avg,
+#'     GLM cache (path attr "result_paths"), hrf_grid.}
+#'   \item{\code{regularize_allHRFs}}{class \code{"regularizeHRFs"}: pop_best,
 #'     best_params_df, winning_c, c_votes, mask_prop_NA, hrf_grid.}
 #'   \item{\code{session_info}}{Pipeline knobs used (brainstructures, resamp_res,
 #'     hpf, onsets, offsets, smoothing, surf_FWHM, derivatives, alpha,
@@ -103,6 +112,7 @@ fit_allHRFs <- function(
     verbose = 1,
     n_cores = 1,
     save_rss = FALSE,
+    fused_operator = NULL,
     log_dir = "logs", work_dir = NULL, ...
 ) {
   call_match <- match.call()
@@ -114,10 +124,26 @@ fit_allHRFs <- function(
 
   if (verbose > 0) cat("fit_allHRFs called with", length(BOLD), "subjects and", nrow(hrf_grid), "HRF models using", n_cores, "cores\n")
 
+  # Wall time of each main-process step, reported in call_info$main_phase_sec.
+  main_phase_sec <- list()
+  timed <- function(name, expr) {
+    t0 <- Sys.time()
+    value <- force(expr)
+    main_phase_sec[[name]] <<- as.numeric(Sys.time() - t0, units = "secs")
+    value
+  }
+
+  # Fused load operator: NULL (Workbench), a given operator, or built for
+  # this run (in the background while the worker cluster starts).
+  fused <- start_fused_operator(fused_operator, BOLD, brainstructures, resamp_res, smoothing, surf_FWHM,
+                                work_dir, n_cores, verbose)
+  operator_ready <- function(cfg) timed("operator_build_wait", fused$ready(cfg))
+
   cfg <- list(
     BOLD = BOLD, EVs = EVs, nuisance = nuisance, scrub = scrub,
     TR = TR, brainstructures = brainstructures, resamp_res = resamp_res,
     hpf = hpf, smoothing = smoothing, surf_FWHM = surf_FWHM,
+    fused_operator = fused$value,
     onsets = onsets, offsets = offsets,
     hrf_grid = hrf_grid,
     working_hrf = working_hrf, derivatives = derivatives,
@@ -127,16 +153,30 @@ fit_allHRFs <- function(
   )
 
   # Parallel processing setup for subjects (2b + 2c per subject)
+  subj_wall_t0 <- Sys.time()
+  stream <- NULL
   if (n_cores > 1) {
+    # Collect finished subjects (in order) while the loop runs; see stream_results.R.
+    if (!dir.exists(log_dir)) dir.create(log_dir, recursive = TRUE)
+    stream <- start_result_stream(work_dir, file.path(log_dir, "progress.txt"), length(BOLD),
+                                  alpha, nrow(hrf_grid), nthreads = min(8L, n_cores))
     subject_results <- run_parallel_subjects_allHRFs(cfg, n_cores = n_cores,
                                                       log_dir = log_dir,
                                                       work_dir = work_dir,
-                                                      save_rss = save_rss)
+                                                      save_rss = save_rss,
+                                                      before_dispatch = operator_ready)
   } else {
     if (verbose > 0) cat("Using sequential processing\n")
+    cfg <- operator_ready(cfg)
     subject_results <- run_sequential_subjects_allHRFs(cfg, work_dir = work_dir,
                                                         save_rss = save_rss)
   }
+  subj_wall_sec <- as.numeric(Sys.time() - subj_wall_t0, units = "secs")
+  main_phase_sec$subject_loop <- subj_wall_sec
+  loop_steps <- attr(subject_results, "step_sec")
+  if (!is.null(loop_steps)) main_phase_sec[paste0("loop_", names(loop_steps))] <- as.list(loop_steps)
+  write_phase_summary(subject_results, log_dir,
+                      wall_sec = subj_wall_sec, n_cores = n_cores)
 
  
   result_paths <- sapply(subject_results, function(x) if(!is.null(x$file_path)) x$file_path else NA)
@@ -148,27 +188,40 @@ fit_allHRFs <- function(
   }
   # Load saved .qs files. Drop design_3D (huge) but keep RSS in memory:
   # regularize_allHRFs streams per-subject RSS matrices to aggregate.
-  loaded_subject_results <- lapply(result_paths, function(fp) {
+  load_saved_results <- function() lapply(result_paths, function(fp) {
     if(!is.na(fp) && file.exists(fp)) {
-      obj <- load_object(file_path = fp, delete_after_load = FALSE)
+      obj <- load_object(file_path = fp, delete_after_load = FALSE, nthreads = min(8L, n_cores))
       obj$design_3D <- NULL
       return(obj)
     } else {
       return(NULL)
     }
   })
-
-  if(verbose > 0) cat("Extracting best parameters across all subjects (2d step)...\n")
-  tictoc::tic()
-  best_params_results <- extract_best_params_all_subjects(loaded_subject_results, hrf_grid, verbose)
-  tictoc::toc()
+  loop_ok <- all(vapply(subject_results, function(x) identical(x$status, "saved"), logical(1)))
+  streamed <- timed("collect_streamed_results", finish_result_stream(stream, loop_ok, nthreads = min(8L, n_cores)))
+  if (!is.null(streamed$timing)) main_phase_sec[paste0("stream_", names(streamed$timing))] <- as.list(streamed$timing)
+  rss_sums <- NULL
+  if (!is.null(streamed)) {
+    # Slim results (no design, no RSS) plus the RSS sums, built while the loop ran.
+    loaded_subject_results <- streamed$slim
+    rss_sums <- list(sum_rss = streamed$sum_rss, n_contributing = streamed$n_contributing)
+  } else {
+    loaded_subject_results <- timed("load_subject_results", load_saved_results())
+  }
 
 
   if (verbose > 0) cat("Aggregating working-HRF subject results into activation masks...\n")
   working_subject_results <- lapply(loaded_subject_results, `[[`, "working")
-  mask_results <- create_activation_masks(working_subject_results, alpha, min_active_subjects, min_active_pct, verbose)
+  mask_results <- timed("activation_masks",
+                        create_activation_masks(working_subject_results, alpha, min_active_subjects, min_active_pct, verbose))
   min_active_subjects <- mask_results$min_active_subjects
   mask_results$min_active_subjects <- NULL
+  if (!is.null(streamed) && !identical(unname(mask_results$masks), unname(streamed$masks))) {
+    # The streamed sums assumed these masks; if they differ, redo it the original way.
+    warning("Streamed subject masks differ from the activation masks; re-reading subject results.")
+    loaded_subject_results <- timed("load_subject_results", load_saved_results())
+    rss_sums <- NULL
+  }
 
   fit_workingHRF <- list(
     activation_masks = mask_results,
@@ -178,7 +231,6 @@ fit_allHRFs <- function(
   class(fit_workingHRF) <- "workingHRF"
 
   fit_allHRFs <- list(
-    best_params_results = best_params_results,
     subject_results     = loaded_subject_results,
     hrf_grid            = hrf_grid
   )
@@ -186,15 +238,14 @@ fit_allHRFs <- function(
   class(fit_allHRFs) <- "allHRFs"
 
   if (verbose > 0) cat("Running regularize_allHRFs aggregation...\n")
-  reg_result <- regularize_allHRFs(fit_workingHRF, fit_allHRFs, verbose = verbose)
+  reg_result <- timed("regularize", regularize_allHRFs(fit_workingHRF, fit_allHRFs, verbose = verbose,
+                                                       rss_sums = rss_sums))
 
   # RSS is no longer needed after regularize. Null it before we assemble the
   # combo so the saved .rds stays lean.
   fit_allHRFs$subject_results <- lapply(fit_allHRFs$subject_results, function(obj) {
     if (is.null(obj)) return(NULL)
-    obj$glm_result$mGLM0s$cortexL$RSS <- NULL
-    obj$glm_result$mGLM0s$cortexR$RSS <- NULL
-    obj
+    drop_subject_rss(obj)
   })
 
   combo <- list(
@@ -218,7 +269,10 @@ fit_allHRFs <- function(
     n_cores = n_cores,
     parallel_method = if (n_cores > 1) "parLapply" else "sequential",
     completion_time = Sys.time(),
-    save_rss = save_rss
+    save_rss = save_rss,
+    fused_operator = fused$info()$source,
+    fused_operator_build_sec = fused$info()$build_sec,
+    main_phase_sec = unlist(main_phase_sec)
   )
   class(combo) <- "hrfs"
   combo
@@ -245,12 +299,16 @@ fit_allHRFs <- function(
 #' @inheritParams n_cores_Param
 #' @inheritParams log_dir_Param
 #' @inheritParams work_dir_Param
+#' @param before_dispatch Optional function of \code{cfg}, called after the
+#'   cluster is set up and before subjects are dispatched, returning the
+#'   \code{cfg} to dispatch with (fit_allHRFs uses it to wait for a fused
+#'   operator built while the workers start).
 #'
 #' @return List of processing summaries, each containing subject_idx, status 
 #'   ("saved" or "error"), and file_path (for successful subjects).
 #'
 #' @keywords internal
-run_parallel_subjects_allHRFs <- function(cfg, n_cores, log_dir, work_dir, save_rss) {
+run_parallel_subjects_allHRFs <- function(cfg, n_cores, log_dir, work_dir, save_rss, before_dispatch = NULL) {
 
   if (cfg$verbose > 0) cat("Setting up parallel cluster with", n_cores, "cores\n")
 
@@ -258,26 +316,56 @@ run_parallel_subjects_allHRFs <- function(cfg, n_cores, log_dir, work_dir, save_
   log_file <- file.path(log_dir, sprintf("fit_allHRFs_log_%s.txt", format(Sys.time(), "%Y%m%d_%H%M%S")))
   message("Cluster logs will be saved to: ", normalizePath(log_file, mustWork = FALSE))
 
+  step_sec <- c()
+  t0 <- Sys.time()
   cl <- parallel::makeCluster(n_cores, outfile = log_file)
   on.exit(parallel::stopCluster(cl), add = TRUE)
+  step_sec["cluster_start"] <- as.numeric(Sys.time() - t0, units = "secs")
 
+  t0 <- Sys.time()
   setup_parallel_cluster(cl, cfg$verbose, c("cfg", "save_rss"))
+  step_sec["cluster_setup"] <- as.numeric(Sys.time() - t0, units = "secs")
+  t0 <- Sys.time()
+  if (!is.null(before_dispatch)) cfg <- before_dispatch(cfg)  # e.g. wait for the fused operator
+  step_sec["before_dispatch"] <- as.numeric(Sys.time() - t0, units = "secs")
 
   if (cfg$verbose > 0) cat("Processing subjects in parallel\n")
 
-  parallel::parLapplyLB(cl, seq_along(cfg$BOLD), function(i) {
+  progress_file <- file.path(log_dir, "progress.txt")
+  cat(sprintf("# fit_allHRFs progress log — %s\n", format(Sys.time())),
+      file = progress_file, append = TRUE)
+
+  t0 <- Sys.time()
+  results <- parallel::parLapplyLB(cl, seq_along(cfg$BOLD), function(i) {
     tryCatch({
       cat(sprintf("[cluster] worker started subj %d\n", i))
       result <- process_entire_subject(subject_idx = i, cfg = cfg, save_rss = save_rss)
+      save_t0 <- Sys.time()
       file_path <- save_object(result, label = sprintf("subject_%03d", i),
                                prefix = "allhrf_", tmp = FALSE, work_dir = work_dir)
+      save_sec <- as.numeric(Sys.time() - save_t0, units = "secs")
       cat(sprintf("[cluster] worker done    subj %d\n", i))
-      list(subject_idx = i, status = "saved", file_path = file_path)
+      pt <- result$phase_times %||% list()
+      cat(sprintf(
+        "%s subj=%04d status=%s total=%.2f load_bold=%.2f fit_working=%.2f design_matrices=%.2f multiGLM=%.2f save=%.2f\n",
+        format(Sys.time(), "%H:%M:%S"), i, result$status %||% "NA",
+        result$processing_time %||% NA_real_,
+        pt$load_bold %||% NA_real_, pt$fit_working %||% NA_real_,
+        pt$design_matrices %||% NA_real_, pt$multiGLM %||% NA_real_, save_sec
+      ), file = progress_file, append = TRUE)
+      list(subject_idx = i, status = "saved", file_path = file_path,
+           phase_times = result$phase_times, processing_time = result$processing_time)
     }, error = function(e) {
       cat(sprintf("[cluster] worker FAILED  subj %d: %s\n", i, e$message))
+      cat(sprintf("%s subj=%04d status=error msg=%s\n",
+                  format(Sys.time(), "%H:%M:%S"), i, e$message),
+          file = progress_file, append = TRUE)
       list(subject_idx = i, status = "error", error = e$message)
     })
   })
+  step_sec["dispatch_to_last_result"] <- as.numeric(Sys.time() - t0, units = "secs")
+  attr(results, "step_sec") <- step_sec
+  results
 }
 
 #' Process subjects sequentially for allHRFs
@@ -308,11 +396,72 @@ run_sequential_subjects_allHRFs <- function(cfg, work_dir, save_rss) {
       result <- process_entire_subject(subject_idx = i, cfg = cfg, save_rss = save_rss)
       file_path <- save_object(result, label = sprintf("subject_%03d", i),
                                prefix = "allhrf_", tmp = FALSE, work_dir = work_dir)
-      list(subject_idx = i, status = "saved", file_path = file_path)
+      list(subject_idx = i, status = "saved", file_path = file_path,
+           phase_times = result$phase_times, processing_time = result$processing_time)
     }, error = function(e) {
       list(subject_idx = i, status = "error", error = e$message)
     })
   })
+}
+
+#' Aggregate per-subject phase timings and write a profile summary
+#'
+#' @keywords internal
+write_phase_summary <- function(subject_results, log_dir, wall_sec, n_cores) {
+  if (!dir.exists(log_dir)) dir.create(log_dir, recursive = TRUE)
+  ok <- Filter(function(x) !is.null(x$phase_times), subject_results)
+  n_ok <- length(ok)
+  if (n_ok == 0L) {
+    warning("write_phase_summary: no subjects with phase_times")
+    return(invisible(NULL))
+  }
+  phases <- c("load_bold", "fit_working", "design_matrices", "multiGLM")
+  mat <- do.call(rbind, lapply(ok, function(x) {
+    sapply(phases, function(p) x$phase_times[[p]] %||% NA_real_)
+  }))
+  total <- sapply(ok, function(x) x$processing_time %||% NA_real_)
+
+  stat_row <- function(v) {
+    v <- v[is.finite(v)]
+    if (!length(v)) return(rep(NA_real_, 5))
+    c(mean = mean(v), median = median(v), sd = sd(v),
+      min = min(v), max = max(v))
+  }
+  per_subj <- rbind(
+    load_bold        = stat_row(mat[, "load_bold"]),
+    fit_working      = stat_row(mat[, "fit_working"]),
+    design_matrices  = stat_row(mat[, "design_matrices"]),
+    multiGLM         = stat_row(mat[, "multiGLM"]),
+    total_per_subj   = stat_row(total)
+  )
+  total_cpu <- colSums(mat, na.rm = TRUE)
+  share <- 100 * total_cpu / sum(total_cpu)
+
+  path <- file.path(log_dir, "phase_summary.txt")
+  con <- file(path, "w")
+  on.exit(close(con), add = TRUE)
+  wl <- function(...) cat(..., "\n", sep = "", file = con)
+  wl("fit_allHRFs phase profile")
+  wl("=========================")
+  wl("subjects (with phase_times) : ", n_ok, " of ", length(subject_results))
+  wl("wall time (subject loop)    : ", sprintf("%.1f", wall_sec), " sec (",
+     sprintf("%.2f", wall_sec / 60), " min)")
+  wl("n_cores                     : ", n_cores)
+  wl("")
+  wl("Per-subject phase timings (seconds):")
+  wl(sprintf("%-18s %8s %8s %8s %8s %8s", "phase", "mean", "median", "sd", "min", "max"))
+  for (nm in rownames(per_subj)) {
+    r <- per_subj[nm, ]
+    wl(sprintf("%-18s %8.2f %8.2f %8.2f %8.2f %8.2f",
+               nm, r[1], r[2], r[3], r[4], r[5]))
+  }
+  wl("")
+  wl("Aggregate CPU time by phase (all subjects summed):")
+  wl(sprintf("%-18s %10s %8s", "phase", "cpu_sec", "share_%"))
+  for (p in phases) {
+    wl(sprintf("%-18s %10.1f %7.1f%%", p, total_cpu[p], share[p]))
+  }
+  invisible(path)
 }
 
 #' Process entire subject through allHRFs pipeline
@@ -341,6 +490,8 @@ process_entire_subject <- function(subject_idx, cfg, save_rss = FALSE) {
   tictoc::tic()
   cat(sprintf("[subj %d] start\n", subject_idx))
   start_time <- Sys.time()
+  phase_times <- list()   # seconds per phase, for write_phase_summary
+  toc_sec <- function() { tt <- tictoc::toc(); unname(tt$toc - tt$tic) }
 
   BOLD_file     <- cfg$BOLD[subject_idx]
   EVs           <- cfg$EVs[[subject_idx]]
@@ -349,8 +500,9 @@ process_entire_subject <- function(subject_idx, cfg, save_rss = FALSE) {
 
   tryCatch({
     tictoc::tic()
-    bold_data <- load_bold_data(BOLD_file, cfg$brainstructures, cfg$resamp_res, cfg$smoothing, cfg$surf_FWHM)
-    cat(sprintf("[subj %d] load_bold_data: ", subject_idx)); tictoc::toc()
+    bold_data <- load_bold_data(BOLD_file, cfg$brainstructures, cfg$resamp_res, cfg$smoothing, cfg$surf_FWHM,
+                                fused_operator = cfg$fused_operator)
+    cat(sprintf("[subj %d] load_bold_data: ", subject_idx)); phase_times$load_bold <- toc_sec()
     nT <- bold_data$nT
 
     tictoc::tic()
@@ -361,25 +513,25 @@ process_entire_subject <- function(subject_idx, cfg, save_rss = FALSE) {
       cfg           = cfg,
       subject_idx   = subject_idx
     )
-    cat(sprintf("[subj %d] fit_working_one_subject: ", subject_idx)); tictoc::toc()
+    cat(sprintf("[subj %d] fit_working_one_subject: ", subject_idx)); phase_times$fit_working <- toc_sec()
 
     tictoc::tic()
     design_3D <- create_all_design_matrices(EVs, nT, cfg$TR, cfg$hrf_grid,
                                             cfg$onsets, cfg$offsets, cfg$verbose, subject_idx)
-    cat(sprintf("[subj %d] all design matrices: ", subject_idx)); tictoc::toc()
+    cat(sprintf("[subj %d] all design matrices: ", subject_idx)); phase_times$design_matrices <- toc_sec()
 
     tictoc::tic()
     glm_result <- fit_multiGLM_all_designs(
       bold_data$BOLD_xii, design_3D$array, nuisance_file, cfg$TR, cfg$brainstructures,
       cfg$hpf, scrub, cfg$resamp_res, cfg$verbose, subject_idx, EVs, cfg$onsets, cfg$offsets
     )
-    cat(sprintf("[subj %d] multiGLM: ", subject_idx)); tictoc::toc()
+    cat(sprintf("[subj %d] multiGLM: ", subject_idx)); phase_times$multiGLM <- toc_sec()
 
     # Extract best (a1, b1, rss) per voxel for EACH unique c value
     # This reduces storage from ~17 MB/subject to ~0.9 MB/subject
     unique_c <- unique(cfg$hrf_grid$c)
 
-    for (hemi in c("cortexL", "cortexR")) {
+    for (hemi in intersect(glm_structures, names(glm_result$mGLM0s))) {
       RSS <- glm_result$mGLM0s[[hemi]]$RSS
 
       if (!is.null(RSS)) {
@@ -387,7 +539,7 @@ process_entire_subject <- function(subject_idx, cfg, save_rss = FALSE) {
 
         for (c_val in unique_c) {
           c_idx <- which(cfg$hrf_grid$c == c_val)
-          RSS_c <- RSS[, c_idx]
+          RSS_c <- RSS[, c_idx, drop = FALSE]
           best_local <- apply(RSS_c, 1, which.min)
           best_global <- c_idx[best_local]
 
@@ -424,6 +576,7 @@ process_entire_subject <- function(subject_idx, cfg, save_rss = FALSE) {
       glm_result = glm_result,  # Contains bestmodel_xii
       working = working_result,
       processing_time = processing_time,
+      phase_times = phase_times,
       status = "success"
     ))
 
@@ -434,6 +587,7 @@ process_entire_subject <- function(subject_idx, cfg, save_rss = FALSE) {
     return(list(
       subject_idx = subject_idx,
       processing_time = processing_time,
+      phase_times = phase_times,
       status = "error",
       error = e$message
     ))
@@ -465,54 +619,15 @@ process_entire_subject <- function(subject_idx, cfg, save_rss = FALSE) {
 create_all_design_matrices <- function(EVs, nT, TR, hrf_grid, onsets, offsets, verbose, subject_idx) {
   if(verbose > 1) cat("Subject", subject_idx, ": Creating", nrow(hrf_grid), "design matrices...\n")
 
-  # Get number of fields from first design (to determine array dimensions)
-  hrf_params_1 <- extract_hrf_params(hrf_grid, 1)
-
-  taper_start_1 <- get_taper_start(
-    a1 = hrf_params_1$a1, b1 = hrf_params_1$b1,
-    a2 = hrf_params_1$a2, b2 = hrf_params_1$b2,
-    c = hrf_params_1$c, TR = TR, deriv = 0 )
-
-  design_1 <- make_design(
-    EVs = EVs, nTime = nT, TR = TR, dHRF = 0,  # No derivatives in allHRFs
-    onset = onsets, offset = offsets,
-    taper_start = taper_start_1,
-    a1 = hrf_params_1$a1, b1 = hrf_params_1$b1, c = hrf_params_1$c,
-    a2 = hrf_params_1$a2, b2 = hrf_params_1$b2
-  )
-  nK <- ncol(design_1$design)
-
-  # Initialize 3D array: nT x nK x nModels
-  design_3D <- array(NA, dim = c(nT, nK, nrow(hrf_grid)))
-  design_list <- list()
-  design_list[[1]] <- design_1$design 
-  # design_3D <- array(NA, dim = c(nT, nK, 3))
-
-  # Store first design
-  design_3D[,,1] <- design_1$design
-
-  # Create remaining designs
-  for (pp in 2:nrow(hrf_grid)) {
-    tictoc::tic()
-    hrf_params <- extract_hrf_params(hrf_grid, pp)
-
-    taper_start_pp <- get_taper_start(
-      a1 = hrf_params$a1, b1 = hrf_params$b1,
-      a2 = hrf_params$a2, b2 = hrf_params$b2,
-      c = hrf_params$c, TR = TR, deriv = 0 )
-
-    design_pp <- make_design(
-      EVs = EVs, nTime = nT, TR = TR, dHRF = 0,
-      onset = onsets, offset = offsets,
-      taper_start = taper_start_pp,
-      a1 = hrf_params$a1, b1 = hrf_params$b1, c = hrf_params$c,
-      a2 = hrf_params$a2, b2 = hrf_params$b2
-    )
-    design_list[[pp]] <- design_pp$design
-
-    design_3D[,,pp] <- design_pp$design
-    cat(sprintf("[subj %d] make_design idx=%d: ", subject_idx, pp)); tictoc::toc()
-  }
+  # All models at once (equivalent to one make_design call per grid row).
+  design_3D <- design_grid(EVs, nTime = nT, TR = TR, hrf_grid = hrf_grid,
+                           onset = onsets, offset = offsets)
+  field_names <- attr(design_3D, "field_names")
+  attr(design_3D, "field_names") <- NULL
+  design_list <- lapply(seq_len(dim(design_3D)[3]), function(pp) {
+    design_pp <- matrix(design_3D[, , pp], nrow = dim(design_3D)[1], dimnames = list(NULL, field_names))
+    design_pp
+  })
 
   if(verbose > 1) cat("Subject", subject_idx, ": Design array dims =", paste(dim(design_3D), collapse="x"), "\n")
   return(list(
@@ -597,51 +712,6 @@ extract_hrf_params <- function(hrf_grid, idx) {
   }
 
   return(params)
-}
-
-#' Extract best parameters across all subjects
-#'
-#' Collects best-fitting HRF parameters from all subjects and combines
-#' into a single data frame. This implements "Step 2d" of the allHRFs pipeline.
-#'
-#' @inheritParams subject_results_Param
-#' @inheritParams hrf_grid_Param
-#' @inheritParams verbose_Param
-#'
-#' @return Data frame with columns: a1, b1, c, voxel, subject.
-#'
-#' @keywords internal
-extract_best_params_all_subjects <- function(subject_results, hrf_grid, verbose) {
-  if(verbose > 0) cat("Extracting best parameters from", length(subject_results), "subjects\n")
-
-  best_params_df <- NULL
-
-  # For each subject:
-  for(i in 1:length(subject_results)) {
-
-    # Skip failed subjects
-    if(subject_results[[i]]$status != "success") next
-    #&# Store failed subjects for user to debug
-
-    # 1. Get the best model indices from GLM results
-    bestmodel_xii <- subject_results[[i]]$glm_result$bestmodel_xii
-    bestmodel_mat <- as.matrix(bestmodel_xii)
-
-    # 2. Convert model indices to parameter values using vectorized approach
-    bestmodel_vec <- as.vector(bestmodel_mat)
-    best_params_df_i <- data.frame(
-      a1 = hrf_grid$a1[bestmodel_vec],
-      b1 = hrf_grid$b1[bestmodel_vec],
-      c = hrf_grid$c[bestmodel_vec],
-      voxel = seq_along(bestmodel_vec),
-      subject = i  # Subject index
-    )
-
-    # 3. Accumulate across subjects
-    best_params_df <- rbind(best_params_df, best_params_df_i)
-  }
-
-  return(best_params_df)
 }
 
 #' Input validation for fit_allHRFs

@@ -26,10 +26,10 @@ setup_parallel_cluster <- function(cl, verbose = 1, vars_to_export) {
   })
 
   # Sync workbench path
-  current_wb_path <- ciftiTools.getOption('wb_path')
+  current_wb_path <- ciftiTools::ciftiTools.getOption('wb_path')
   if (!is.null(current_wb_path)) {
     parallel::clusterCall(cl, function(path) {
-      ciftiTools.setOption('wb_path', path)
+      ciftiTools::ciftiTools.setOption('wb_path', path)
     }, current_wb_path)
 
     if (verbose > 1) cat("Set wb_path on workers to:", current_wb_path, "\n")

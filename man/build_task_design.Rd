@@ -4,7 +4,7 @@
 \alias{build_task_design}
 \title{Build Task Design Matrix}
 \usage{
-build_task_design(EVs, nT, TR, a1, b1, c, onsets, offsets)
+build_task_design(EVs, nT, TR, a1, b1, c, onsets, offsets, taper_c0 = "peak")
 }
 \arguments{
 \item{EVs}{Event data for one subject.}
@@ -16,6 +16,8 @@ build_task_design(EVs, nT, TR, a1, b1, c, onsets, offsets)
 \item{a1, b1, c}{HRF parameters.}
 
 \item{onsets, offsets}{Logical. Include onset/offset regressors.}
+
+\item{taper_c0}{How a c = 0 HRF is tapered (\code{grid_taper_c0} of the fit's grid).}
 }
 \value{
 List with design (nT x n_task matrix) and task_names.
